@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1 — 2026-11-28
+
+- **Warm Editorial Visual Redesign (Anthropic / Claude Aesthetic)**:
+  - Rebuilt `Theme` in `Sources/BetterScreenApp/Components.swift` with `NSAppearance`-adaptive warm parchment Light Mode (`#F5F2EB` window, `#FDFCF9` cards, `#1F1E1B` ink) and warm espresso charcoal Dark Mode (`#1C1B18` window, `#262522` cards, `#F4F1EA` ink).
+  - Replaced electric blue-violet, neon cyan, and raw system `.green`/`.orange` colors across `Components.swift`, `MenuView.swift`, and `HotKeyRecorder.swift` with signature terracotta clay (`#C96442` light / `#D97757` dark, `#FFFDF9` accent ink) and cohesive warm semantic tones (`sand` `#B8864B`/`#D4A373`, `sage` `#4A7C59`/`#76A885`, `warning` `#C47527`/`#E29B4F`, `mutedInk` `#6B655C`/`#A8A298`).
+  - Redesigned the Overview display preview hero card with a warm espresso gradient (`#2E2824` → `#1B1815`), soft terracotta radial accent glow (`#D97757`), subtle warm cream hairline ring, and warm editorial ink (`#FAF7F2`).
+- **Redesigned App & Brand Icons**:
+  - Updated `scripts/make-icons.swift` and regenerated `Resources/AppIcon.icns`, `Resources/BrandIcon.png`, and `Resources/AppIcon-preview.png` with a deep warm espresso squircle (`#322B26` → `#171412`), warm cream hairline border, espresso-clay inner panel (`#4A332A` → `#1E1916`), warm parchment monitor frame & stand (`#FAF6EE`), terracotta focus brackets (`#D97757`), and luminous warm peach-terracotta center dot (`#EE9B7B`). Preserved pure template-black `Resources/MenuIcon.png` for native macOS menu bar adaptation.
+- **Seamless Upgrade**: `DisplayCore` and root helper protocol (`0.9.0`) remain unchanged so existing `0.9.0` helper installs require zero re-authorization.
+
 ## 0.9.0 — 2026-11-28
 
 - **Full Rebrand to BetterScreen**:

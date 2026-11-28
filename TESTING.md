@@ -1,5 +1,11 @@
 # Validation and remaining work
 
+## 0.9.1 — 2026-11-28 (Warm Editorial Theme & Icon Redesign)
+
+- Rebuilt the BetterScreen UI palette (`Components.swift`, `MenuView.swift`, `HotKeyRecorder.swift`) and icon set (`scripts/make-icons.swift`, `Resources/`) into an adaptive Anthropic / Claude warm editorial aesthetic without modifying `DisplayCore` or `PrivilegedHelper.protocolVersion` (`0.9.0`).
+- Rendered offscreen 2× Retina AppKit/SwiftUI previews of `MenuView(m: Model(observing: false))` in both Light Mode (`NSAppearance.Name.aqua`) and Dark Mode (`NSAppearance.Name.darkAqua`) plus `Resources/AppIcon-preview.png`, and visually inspected all screenshots for warm palette cohesion, text contrast, legibility, and spacing.
+- Regenerated `SOURCE-SHA256.json` and verified `bash scripts/check.sh` (**39 automated fixture checks** + 2 independent live watchdog processes + `SOURCE-SHA256.json` match) and clean `bash scripts/build.sh` (zero-warning native release build + `codesign --verify --strict build/BetterScreen.app`).
+
 ## 0.9.0 — 2026-11-28 (BetterScreen Full Rebrand & Legacy Migration)
 
 - Completed end-to-end rebrand to **BetterScreen** (`BetterScreen.app`, `betterscreen`, `BetterScreenRecovery`, `com.betterscreen.app`, `com.betterscreen.helper` protocol `0.9.0`, `BETTERSCREEN_FIXTURES`, `'BSHK'` hotkey signature, `0xB501:0x0001` `"BetterScreen Virtual Display"`, `/Library/Application Support/BetterScreen/power.json`).

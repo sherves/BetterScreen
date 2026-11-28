@@ -46,17 +46,19 @@ struct MenuView: View {
             if m.trialPending { trialBanner }
             if !m.message.isEmpty && !m.trialPending {
                 Text(m.message)
-                    .font(.system(size: 11)).foregroundColor(.secondary)
+                    .font(.system(size: 11)).foregroundColor(Theme.mutedInk)
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.cardFill))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.cardStroke, lineWidth: 1))
             }
             footer
         }
+        .foregroundColor(Theme.ink)
         .padding(18)
         .frame(width: 408)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.windowBg)
         .background(
             WindowVisibilityBridge { visible in
                 m.setPopoverVisible(visible)
@@ -73,8 +75,8 @@ struct MenuView: View {
         HStack(spacing: 12) {
             BrandIcon().frame(width: 46, height: 46)
             VStack(alignment: .leading, spacing: 3) {
-                Text("BetterScreen").font(.system(size: 18, weight: .bold, design: .rounded))
-                Text("让目光，专注一屏").font(.system(size: 11)).foregroundColor(.secondary)
+                Text("BetterScreen").font(.system(size: 18, weight: .bold, design: .rounded)).foregroundColor(Theme.ink)
+                Text("让目光，专注一屏").font(.system(size: 11)).foregroundColor(Theme.mutedInk)
             }
             Spacer(minLength: 4)
             if m.displays.count > 1 {
@@ -83,7 +85,9 @@ struct MenuView: View {
                         Button((d.id == m.selected ? "✓ " : "") + d.name + (d.isBuiltin ? "（内建）" : "")) { m.select(d.id) }
                     }
                 } label: {
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Theme.ink)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -107,8 +111,8 @@ struct MenuView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
-                    .foregroundColor(sel ? Theme.accent : .secondary)
-                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(sel ? Theme.accent.opacity(0.16) : Color.clear))
+                    .foregroundColor(sel ? Theme.accent : Theme.mutedInk)
+                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(sel ? Theme.accent.opacity(0.14) : Color.clear))
                     .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -121,8 +125,8 @@ struct MenuView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Circle().fill(m.builtinState == .enabled ? Color.green : Theme.accent).frame(width: 6, height: 6)
-            Text(m.statusLine).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+            Circle().fill(m.builtinState == .enabled ? Theme.sage : Theme.accent).frame(width: 6, height: 6)
+            Text(m.statusLine).font(.system(size: 11)).foregroundColor(Theme.mutedInk).lineLimit(1)
             Spacer()
             RoundIconButton(systemName: "arrow.clockwise.circle", size: 28, help: "重新启动 BetterScreen") { m.restartApp() }
         }
@@ -144,14 +148,14 @@ struct MenuView: View {
                 ) { m.recoverDisplay() }
             }
             Text("登录后自动仅外屏，驱动更新无需重新确认。拔掉外屏时恢复内屏，接回后自动关闭。")
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
         }
         Card("自动仅外屏", icon: "bolt.shield") {
             Text(AutomaticDisplayPolicy.status)
-                .font(.system(size: 12)).foregroundColor(.secondary)
+                .font(.system(size: 12)).foregroundColor(Theme.mutedInk)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                TagLabel(text: m.autoOn ? "自动模式已开启" : "本次临时恢复", color: m.autoOn ? Theme.accent : .secondary)
+                TagLabel(text: m.autoOn ? "自动模式已开启" : "本次临时恢复", color: m.autoOn ? Theme.accent : Theme.mutedInk)
                 Spacer()
                 Button("管理设置") { tab = .settings }.buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundColor(Theme.accent)
             }
@@ -191,11 +195,11 @@ struct MenuView: View {
                     .disabled(m.busyAction != nil)
             } else {
                 HStack(spacing: 6) {
-                    TagLabel(text: "管理员后台免密", color: .green)
+                    TagLabel(text: "管理员后台免密", color: Theme.sage)
                     TagLabel(text: m.persistedLidSleepDisabled == true ? "合盖不休眠：永久防覆盖" : "合盖不休眠：已持久化关闭",
-                             color: m.persistedLidSleepDisabled == true ? Theme.accent : .secondary)
+                             color: m.persistedLidSleepDisabled == true ? Theme.accent : Theme.mutedInk)
                     if m.helperReassertCount > 0 {
-                        TagLabel(text: "已拦截重置 \(m.helperReassertCount) 次", color: .orange)
+                        TagLabel(text: "已拦截重置 \(m.helperReassertCount) 次", color: Theme.warning)
                     }
                     Spacer()
                 }
@@ -209,11 +213,11 @@ struct MenuView: View {
                           ? "当前管理员后台服务为旧版，建议点上方按钮更新至 \(PrivilegedHelper.protocolVersion)：升级为纯内核事件驱动（0 空闲定时唤醒），毫秒级拦截第三方重置。"
                           : "免密管理员服务已在后台运行：切换「合盖不休眠」免输密码，开启后关机重启自动恢复，并以纯内核事件驱动（0 空闲唤醒）实时拦截第三方软件或电源切换重置。")
                        : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密、重启不失效且零功耗防第三方覆盖。")))
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
             HStack {
                 TagLabel(
                     text: m.headlessHotKey.map { "快捷键：\($0.displayString)（\(m.headlessHotKeyDelay)s 自动生效）" } ?? "快捷键：未启用",
-                    color: m.headlessHotKey != nil ? Theme.accent : .secondary
+                    color: m.headlessHotKey != nil ? Theme.accent : Theme.mutedInk
                 )
                 Spacer()
                 Button("修改快捷键") { tab = .settings }
@@ -227,30 +231,31 @@ struct MenuView: View {
     private var trialBanner: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: "clock.arrow.circlepath").foregroundColor(.orange)
-                Text("外屏显示正常吗？").font(.system(size: 13, weight: .semibold))
+                Image(systemName: "clock.arrow.circlepath").foregroundColor(Theme.warning)
+                Text("外屏显示正常吗？").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.ink)
                 Spacer()
-                Text("\(m.trialSeconds) 秒").font(.system(size: 16, weight: .bold, design: .rounded)).monospacedDigit()
+                Text("\(m.trialSeconds) 秒").font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(Theme.warning).monospacedDigit()
             }
             Text("确认画面、鼠标和远控可用。超时将尝试恢复内屏。")
-                .font(.system(size: 11)).foregroundColor(.secondary)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk)
             HStack {
                 PillButton(title: "外屏正常，保留", icon: "checkmark", selected: true, enabled: m.busyAction == nil) { m.confirmDisable() }
                 PillButton(title: "立即恢复", icon: "arrow.uturn.backward", enabled: m.busyAction == nil) { m.recoverDisplay() }
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.orange.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.orange.opacity(0.3)))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.warning.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.warning.opacity(0.30), lineWidth: 1))
     }
 
     private var previewCard: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 8) {
                 Image(systemName: m.selectedIsBuiltin ? "laptopcomputer" : "display")
+                    .foregroundColor(Theme.heroGlow)
                 Text(m.selectedDisplay?.name ?? "未连接显示器").font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer()
-                if m.selectedDisplay?.isMain == true { TagLabel(text: "主显示器", color: .white) }
+                if m.selectedDisplay?.isMain == true { TagLabel(text: "主显示器", color: Theme.heroInk) }
             }
             if let c = m.current {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -261,24 +266,38 @@ struct MenuView: View {
                 HStack {
                     Label(ModeInfo.hzText(c.refreshRate), systemImage: "waveform.path").font(.system(size: 12, weight: .semibold))
                     Spacer()
-                    Text(c.isHiDPI ? "HiDPI · 清晰显示" : "标准像素显示").font(.system(size: 11)).opacity(0.75)
+                    Text(c.isHiDPI ? "HiDPI · 清晰显示" : "标准像素显示").font(.system(size: 11)).opacity(0.78)
                 }
             } else {
                 Text("等待显示器连接").font(.system(size: 22, weight: .semibold))
-                Text("连接后即可查看画面与显示设置").font(.system(size: 12)).opacity(0.75)
+                Text("连接后即可查看画面与显示设置").font(.system(size: 12)).opacity(0.78)
             }
         }
-        .foregroundColor(.white)
+        .foregroundColor(Theme.heroInk)
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             ZStack(alignment: .topTrailing) {
-                LinearGradient(colors: [Color(red: 0.20, green: 0.24, blue: 0.55), Color(red: 0.12, green: 0.15, blue: 0.30)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                Circle().fill(Theme.aqua.opacity(0.13)).frame(width: 160, height: 160).offset(x: 65, y: -65)
-                Circle().strokeBorder(Color.white.opacity(0.07), lineWidth: 1).frame(width: 220, height: 220).offset(x: 70, y: -80)
+                LinearGradient(colors: [Theme.heroTop, Theme.heroBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Theme.heroGlow.opacity(0.24), Theme.heroGlow.opacity(0.08), Color.clear],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 105
+                        )
+                    )
+                    .frame(width: 210, height: 210)
+                    .offset(x: 68, y: -68)
+                Circle().strokeBorder(Theme.heroInk.opacity(0.09), lineWidth: 1).frame(width: 220, height: 220).offset(x: 70, y: -80)
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Theme.heroInk.opacity(0.08), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func previewDetail(_ c: ModeInfo) -> String {
@@ -301,7 +320,7 @@ struct MenuView: View {
         }
         WideButton(title: "恢复软件调整", icon: "arrow.counterclockwise") { m.resetLight() }
         Text("软件调光通过 gamma 实现，不改变显示器背光；需保持本 App 运行。")
-            .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
     }
 
     private var tempText: String {
@@ -329,7 +348,7 @@ struct MenuView: View {
     @ViewBuilder private var resolutionTab: some View {
         if m.selectedIsBuiltin {
             Card("提示", icon: "info.circle") {
-                Text("请在右上角切换到外接显示器。").font(.system(size: 12)).foregroundColor(.secondary)
+                Text("请在右上角切换到外接显示器。").font(.system(size: 12)).foregroundColor(Theme.mutedInk)
             }
         }
         refreshCard
@@ -348,10 +367,10 @@ struct MenuView: View {
                     }
                 }
                 if g.modes.count == 1 {
-                    Text("当前分辨率只有一个刷新率").font(.system(size: 11)).foregroundColor(.secondary)
+                    Text("当前分辨率只有一个刷新率").font(.system(size: 11)).foregroundColor(Theme.mutedInk)
                 }
             } else {
-                Text("无法读取刷新率").font(.system(size: 11)).foregroundColor(.secondary)
+                Text("无法读取刷新率").font(.system(size: 11)).foregroundColor(Theme.mutedInk)
             }
         }
     }
@@ -387,18 +406,18 @@ struct MenuView: View {
             if !isCur { m.applyScale(o) }
         } label: {
             HStack(spacing: 8) {
-                (Text("看起来像 ").foregroundColor(.secondary).font(.system(size: 11))
-                 + Text("\(o.width) × \(o.height)").font(.system(size: 13, weight: isCur ? .semibold : .medium)))
+                (Text("看起来像 ").foregroundColor(Theme.mutedInk).font(.system(size: 11))
+                 + Text("\(o.width) × \(o.height)").foregroundColor(Theme.ink).font(.system(size: 13, weight: isCur ? .semibold : .medium)))
                     .monospacedDigit()
                 Spacer(minLength: 4)
-                Text(isNative ? "原生" : "\(o.percent)%").font(.system(size: 11)).foregroundColor(.secondary).monospacedDigit()
-                TagLabel(text: o.hiDPI ? "清晰" : "普通", color: o.hiDPI ? .green : .secondary)
+                Text(isNative ? "原生" : "\(o.percent)%").font(.system(size: 11)).foregroundColor(Theme.mutedInk).monospacedDigit()
+                TagLabel(text: o.hiDPI ? "清晰" : "普通", color: o.hiDPI ? Theme.sage : Theme.mutedInk)
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
                     .foregroundColor(Theme.accent).opacity(isCur ? 1 : 0)
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(isCur ? Theme.accent.opacity(0.16) : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(isCur ? Theme.accent.opacity(0.14) : Color.clear))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -416,7 +435,7 @@ struct MenuView: View {
             Text(m.helperRunning
                  ? "免密管理员服务运行中，写入/移除无需再输密码；重新插拔显示器或注销/重启后生效。"
                  : "需要管理员密码，重新插拔显示器或注销/重启后生效。部分显示器或驱动可能不识别高于原生的 HiDPI 档位。")
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -426,9 +445,9 @@ struct MenuView: View {
         textSizeCard
         Card("自动仅外屏", icon: "bolt.fill", trailing: "持续开启") {
             Text("登录后自动运行，外屏连接稳定后关闭内屏。驱动更新、重新登录和外屏重连均无需点击确认。")
-                .font(.system(size: 12)).foregroundColor(.secondary)
+                .font(.system(size: 12)).foregroundColor(Theme.mutedInk)
                 .fixedSize(horizontal: false, vertical: true)
-            Divider().opacity(0.5)
+            Rectangle().fill(Theme.cardStroke).frame(height: 1)
             infoRow("登录时启动", m.loginOn ? "已开启" : "正在设置")
             infoRow("自动切换", m.autoOn ? "已开启" : "本次临时恢复内屏")
             if !m.autoOn {
@@ -459,7 +478,7 @@ struct MenuView: View {
                 }
             }
             Text("系统 LaunchDaemon（root）在开机时自动重新应用「合盖不休眠」，并以纯内核事件驱动（监听 powerd 偏好与供电事件，0 空闲定时唤醒）即时拦截第三方软件重置；后续切换合盖不休眠与 HiDPI 均免输密码。")
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
         }
         Card("无头模式快捷键", subtitle: "按下弹出确认窗，倒计时结束未取消将自动开启/退出无头模式", icon: "keyboard",
              trailing: m.headlessHotKey?.displayString ?? "已停用") {
@@ -476,11 +495,11 @@ struct MenuView: View {
                     m.setHeadlessHotKey(nil)
                 }
             }
-            Divider().opacity(0.5)
+            Rectangle().fill(Theme.cardStroke).frame(height: 1)
             HStack {
-                Text("弹窗自动生效等待").font(.system(size: 12)).foregroundColor(.secondary)
+                Text("弹窗自动生效等待").font(.system(size: 12)).foregroundColor(Theme.mutedInk)
                 Spacer()
-                Text("\(m.headlessHotKeyDelay) 秒").font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                Text("\(m.headlessHotKeyDelay) 秒").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.ink).monospacedDigit()
             }
             PillGrid(items: [3, 5, 8, 10], columns: 4) { sec in
                 PillButton(title: "\(sec) 秒", selected: m.headlessHotKeyDelay == sec) {
@@ -488,7 +507,7 @@ struct MenuView: View {
                 }
             }
             Text("基于系统全局热键，无需辅助功能权限；弹窗出现时按 Esc 或点击「取消」即可阻止切换。")
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
         }
         Card("远程与电源状态", icon: "terminal") {
             VStack(alignment: .leading, spacing: 6) {
@@ -500,21 +519,21 @@ struct MenuView: View {
                 infoRow("虚拟屏接口", VirtualDisplay.isAvailable ? "可用（CGVirtualDisplay）" : "不可用")
             }
             Text("终端命令：betterscreen headless on|off · betterscreen nosleep on|off · betterscreen allowsleep · betterscreen helper status")
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
         }
         Card("最近自动操作", icon: "clock.arrow.circlepath") {
             Text(m.lastAuto.isEmpty ? "暂无" : m.lastAuto)
-                .font(.system(size: 12)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 12)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
         }
         Card("显示器", icon: "display.2", trailing: "\(m.displays.count) 台") {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(m.displays) { d in
                     HStack(spacing: 6) {
-                        Image(systemName: d.isVirtual ? "rectangle.dashed" : (d.isBuiltin ? "laptopcomputer" : "display")).foregroundColor(.secondary).frame(width: 16)
-                        Text(d.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                        Image(systemName: d.isVirtual ? "rectangle.dashed" : (d.isBuiltin ? "laptopcomputer" : "display")).foregroundColor(Theme.mutedInk).frame(width: 16)
+                        Text(d.name).font(.system(size: 12, weight: .medium)).foregroundColor(Theme.ink).lineLimit(1)
                         Spacer(minLength: 4)
-                        Text("ID \(String(d.id))").font(.system(size: 10)).foregroundColor(.secondary).monospacedDigit()
-                        if d.isVirtual { TagLabel(text: "虚拟屏", color: Theme.aqua) }
+                        Text("ID \(String(d.id))").font(.system(size: 10)).foregroundColor(Theme.mutedInk).monospacedDigit()
+                        if d.isVirtual { TagLabel(text: "虚拟屏", color: Theme.sand) }
                         if d.isMain { TagLabel(text: "主屏", color: Theme.accent) }
                     }
                 }
@@ -541,22 +560,22 @@ struct MenuView: View {
             }
             WideButton(title: "在系统设置中打开", icon: "gearshape") { m.openTextSizeSettings() }
             Text("写入后访达/邮件等支持的 App 会跟进；部分软件要重新打开")
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundColor(Theme.mutedInk).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func toggleLabel(_ title: String, _ sub: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 13, weight: .semibold))
-            Text(sub).font(.system(size: 11)).foregroundColor(.secondary)
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.ink)
+            Text(sub).font(.system(size: 11)).foregroundColor(Theme.mutedInk)
         }
     }
 
     private func infoRow(_ k: String, _ v: String) -> some View {
         HStack {
-            Text(k).font(.system(size: 12)).foregroundColor(.secondary)
+            Text(k).font(.system(size: 12)).foregroundColor(Theme.mutedInk)
             Spacer()
-            Text(v).font(.system(size: 12)).lineLimit(1)
+            Text(v).font(.system(size: 12)).foregroundColor(Theme.ink).lineLimit(1)
         }
     }
 }

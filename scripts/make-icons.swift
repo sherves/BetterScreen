@@ -12,15 +12,22 @@ func render(_ size: Int, template: Bool = false) -> Data {
     func rounded(_ r: NSRect, _ radius: CGFloat) -> NSBezierPath { NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius) }
     if !template {
         let tile = rounded(NSRect(x: 64, y: 64, width: 896, height: 896), 204)
-        NSGradient(colors: [NSColor(srgbRed: 0.28, green: 0.35, blue: 0.91, alpha: 1), NSColor(srgbRed: 0.08, green: 0.12, blue: 0.32, alpha: 1)])!.draw(in: tile, angle: -65)
-        NSColor.white.withAlphaComponent(0.14).setStroke(); tile.lineWidth = 3; tile.stroke()
+        NSGradient(colors: [
+            NSColor(srgbRed: 0.196, green: 0.169, blue: 0.149, alpha: 1), // #322B26 warm espresso
+            NSColor(srgbRed: 0.090, green: 0.078, blue: 0.071, alpha: 1)  // #171412 deep charcoal
+        ])!.draw(in: tile, angle: -65)
+        NSColor(srgbRed: 0.980, green: 0.961, blue: 0.922, alpha: 0.12).setStroke() // #FAF5EB @ 0.12
+        tile.lineWidth = 3; tile.stroke()
     }
-    let ink = template ? NSColor.black : NSColor.white
+    let ink = template ? NSColor.black : NSColor(srgbRed: 0.980, green: 0.965, blue: 0.933, alpha: 1) // #FAF6EE parchment cream
     let screen = rounded(NSRect(x: 208, y: 338, width: 608, height: 404), 57)
     if !template {
-        NSColor(srgbRed: 0.13, green: 0.20, blue: 0.48, alpha: 1).setFill(); screen.fill()
+        NSColor(srgbRed: 0.165, green: 0.129, blue: 0.114, alpha: 1).setFill(); screen.fill()
         ctx.saveGState(); screen.addClip()
-        NSGradient(colors: [NSColor(srgbRed: 0.30, green: 0.47, blue: 0.98, alpha: 1), NSColor(srgbRed: 0.10, green: 0.16, blue: 0.38, alpha: 1)])!.draw(in: screen, angle: -50)
+        NSGradient(colors: [
+            NSColor(srgbRed: 0.290, green: 0.200, blue: 0.165, alpha: 1), // #4A332A espresso-clay
+            NSColor(srgbRed: 0.118, green: 0.098, blue: 0.086, alpha: 1)  // #1E1916 deep roast
+        ])!.draw(in: screen, angle: -50)
         ctx.restoreGState()
     }
     ink.setStroke(); screen.lineWidth = 37; screen.stroke()
@@ -30,8 +37,8 @@ func render(_ size: Int, template: Bool = false) -> Data {
     focus.move(to: NSPoint(x: 428,y: 630)); focus.line(to: NSPoint(x: 384,y: 630)); focus.line(to: NSPoint(x: 384,y: 586))
     focus.move(to: NSPoint(x: 596,y: 450)); focus.line(to: NSPoint(x: 640,y: 450)); focus.line(to: NSPoint(x: 640,y: 494))
     focus.lineWidth = 27; focus.lineCapStyle = .round; focus.lineJoinStyle = .round
-    (template ? ink : NSColor(srgbRed: 0.40, green: 0.96, blue: 0.90, alpha: 1)).setStroke(); focus.stroke()
-    (template ? ink : NSColor(srgbRed: 0.54, green: 1, blue: 0.92, alpha: 1)).setFill()
+    (template ? ink : NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)).setStroke(); focus.stroke() // #D97757 terracotta
+    (template ? ink : NSColor(srgbRed: 0.933, green: 0.608, blue: 0.482, alpha: 1)).setFill() // #EE9B7B warm peach-terracotta
     NSBezierPath(ovalIn: NSRect(x: 479,y: 507,width: 66,height: 66)).fill()
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

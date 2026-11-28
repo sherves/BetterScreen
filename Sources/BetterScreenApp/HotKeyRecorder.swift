@@ -131,24 +131,24 @@ struct HotKeyRecorderView: View {
             HStack(spacing: 8) {
                 Image(systemName: controller.isRecording ? "record.circle" : "keyboard")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(controller.isRecording ? .white : Theme.accent)
+                    .foregroundColor(controller.isRecording ? Theme.accentText : Theme.accent)
                 if controller.isRecording {
                     Text("请按下新快捷键…（Esc 取消）")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(Theme.accentText)
                 } else if let shortcut {
                     Text(shortcut.displayString)
                         .font(.system(size: 13, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.primary)
+                        .foregroundColor(Theme.ink)
                     Spacer()
                     Text("点击修改")
                         .font(.system(size: 11))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.mutedInk)
                 } else {
                     Text("未设置快捷键")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.mutedInk)
                     Spacer()
                     Text("点击录制")
                         .font(.system(size: 11))
@@ -195,28 +195,30 @@ private struct HeadlessConfirmContentView: View {
     let onConfirmNow: () -> Void
 
     var body: some View {
+        let tone = state.targetEnterHeadless ? Theme.accent : Theme.sand
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill((state.targetEnterHeadless ? Theme.accent : Theme.aqua).opacity(0.16))
+                        .fill(tone.opacity(0.16))
                         .frame(width: 44, height: 44)
                     Image(systemName: state.targetEnterHeadless ? "eye.slash.fill" : "eye.fill")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                        .foregroundColor(tone)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(state.targetEnterHeadless ? "即将开启全黑无头模式" : "即将退出无头模式")
                         .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(Theme.ink)
                     Text("\(state.remaining) 秒后自动生效，点击取消可阻止")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.orange)
+                        .foregroundColor(Theme.warning)
                         .monospacedDigit()
                 }
                 Spacer()
                 Text("\(state.remaining)s")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .foregroundColor(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                    .foregroundColor(tone)
                     .monospacedDigit()
             }
 
@@ -224,14 +226,14 @@ private struct HeadlessConfirmContentView: View {
                  ? "将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏幕（供 RustDesk 远控）。随时可再次按快捷键、运行 betterscreen headless off 或重启 Mac 恢复。"
                  : "将优先恢复所有物理屏幕（内建屏及已连外接屏），确认点亮后关闭虚拟显示器。")
                 .font(.system(size: 12))
-                .foregroundColor(.secondary)
+                .foregroundColor(Theme.mutedInk)
                 .fixedSize(horizontal: false, vertical: true)
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule().fill(Theme.subtleFill)
                     Capsule()
-                        .fill(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                        .fill(tone)
                         .frame(width: max(0, geo.size.width * state.progress))
                         .animation(.linear(duration: 0.1), value: state.progress)
                 }
@@ -245,6 +247,7 @@ private struct HeadlessConfirmContentView: View {
                         Text("取消 (Esc)")
                     }
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.ink)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.subtleFill))
@@ -259,21 +262,23 @@ private struct HeadlessConfirmContentView: View {
                         Text("立即执行")
                     }
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(Theme.accentText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .background(
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                            .fill(tone)
                     )
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.defaultAction)
             }
         }
+        .foregroundColor(Theme.ink)
         .padding(20)
         .frame(width: 390)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.windowBg)
+        .tint(Theme.accent)
     }
 }
 

@@ -51,8 +51,8 @@ Want to keep your MacBook lid **open** for better cooling, keyboard, trackpad, a
 
 Prebuilt ad-hoc signed app bundles (with SHA-256 checksums) are available in `Downloads/`:
 
-- **Apple Silicon (`arm64`, M-series Macs — Recommended, v0.9.0)**:
-  - [`Downloads/0.9.0/BetterScreen-0.9.0-macOS-arm64.zip`](Downloads/0.9.0/BetterScreen-0.9.0-macOS-arm64.zip) ([SHA256](Downloads/0.9.0/SHA256SUMS.txt))
+- **Apple Silicon (`arm64`, M-series Macs — Recommended, v0.9.1)**:
+  - [`Downloads/0.9.1/BetterScreen-0.9.1-macOS-arm64.zip`](Downloads/0.9.1/BetterScreen-0.9.1-macOS-arm64.zip) ([SHA256](Downloads/0.9.1/SHA256SUMS.txt))
 - **Intel (`x86_64`, legacy v0.5.0 pre-rebrand build)**:
   - [`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) ([SHA256](Downloads/0.5.0/SHA256SUMS.txt))
 
@@ -135,6 +135,7 @@ See [DESIGN.md](DESIGN.md), [TESTING.md](TESTING.md), [CHANGELOG.md](CHANGELOG.m
 
 ## Validation & Known Boundaries
 
+- **0.9.1 (Apple Silicon `arm64`)**: Redesigned the menu bar UI and app/brand icons into a cohesive adaptive warm editorial aesthetic (warm parchment Light Mode, warm espresso charcoal Dark Mode, terracotta clay accent, muted sage/ochre semantic colors, and matching espresso-terracotta icon) while keeping `DisplayCore` and `com.betterscreen.helper` protocol `0.9.0` untouched (zero re-auth on upgrade). Visually verified Light & Dark offscreen renders plus **39 automated checks** + 2 watchdog fixtures + `SOURCE-SHA256.json` verification + zero-warning release build & strict ad-hoc signature.
 - **0.9.0 (Apple Silicon `arm64`)**: Full rebrand to **BetterScreen** (`BetterScreen.app`, `betterscreen` CLI, `BetterScreenRecovery`, `com.betterscreen.app`, `com.betterscreen.helper` protocol `0.9.0`, `BETTERSCREEN_FIXTURES`, `'BSHK'` hotkey signature, `0xB501:0x0001` virtual display) plus clean automatic retirement & `power.json`/recovery-ticket migration from legacy pre-0.9.0 LaunchAgent/LaunchDaemon installs. Passed **39 automated checks** + 2 independent watchdog fixtures + `SOURCE-SHA256.json` integrity verification + zero-warning SwiftPM & `swiftc` release builds + strict ad-hoc signature verification.
 - **0.8.4 (Apple Silicon `arm64`)**: Full security, black-screen recovery, and concurrency hardening pass: atomic root-staged `codesign`-verified helper install, synchronous passwordless `uninstall` + `launchctl bootout`, `POLLHUP`/EOF dead-fd recovery, `NSLock`-synchronized boot/guard `pmset` enforcement with 150ms coalescing + 6/60s rate limit + 1 MB startup log cap, strict HiDPI plist schema allowlist + re-serialization, `recoveryFailed`/stale/orphaned-handoff black-screen deadlock fixes, `proc_pidpath` PID-reuse protection, AppKit window-visibility popover bridge, non-blocking `@MainActor` mutations, and `SoftwareLight` LUT/debounce hardening.
 - **0.8.3 (Apple Silicon `arm64`)**: Ultra-low-power event-driven architecture (0 idle timer wakeups in root daemon via Darwin `notify_register_file_descriptor` + `poll(-1)`, zero idle status-bar redraws & popover-gated UI refresh in the menu bar app).
@@ -167,7 +168,7 @@ See [DESIGN.md](DESIGN.md), [TESTING.md](TESTING.md), [CHANGELOG.md](CHANGELOG.m
 
 ### 快速安装与使用
 
-- **Apple Silicon（M 系列 Mac，推荐 0.9.0）**：下载 [`BetterScreen-0.9.0-macOS-arm64.zip`](Downloads/0.9.0/BetterScreen-0.9.0-macOS-arm64.zip)，解压后把完整 `BetterScreen.app` 拖入「应用程序」打开。
+- **Apple Silicon（M 系列 Mac，推荐 0.9.1）**：下载 [`BetterScreen-0.9.1-macOS-arm64.zip`](Downloads/0.9.1/BetterScreen-0.9.1-macOS-arm64.zip)，解压后把完整 `BetterScreen.app` 拖入「应用程序」打开（全新温暖编辑风自适应明暗界面与配套图标，保留 `0.9.0` 后台服务协议免重新授权）。
 - **Intel Mac（x86_64，旧版 v0.5.0 历史包）**：下载 [`DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip)。
 - 打开应用后点击菜单栏 **BetterScreen** 图标：
   - 点击 **「开启免密管理员服务（仅授权一次 · 重启保留）」**（或首次直接点击「合盖不休眠」/ 终端运行 `betterscreen helper install`），授权一次后即可永久免密并跨重启保持合盖不休眠（如机器曾装过旧版后台服务与登录启动项，将自动迁移配置并清理旧服务）。
