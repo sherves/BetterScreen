@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import notify
 
 public struct PersistentPowerConfig: Codable, Equatable, Sendable {
     public var lidSleepDisabled: Bool
@@ -90,12 +91,16 @@ struct HelperResponse: Codable {
 
 /// 以系统 root LaunchDaemon 运行的受限免密后台服务：
 /// 1. 开机自动读取 /Library/Application Support/DisplayFocus/power.json 并重新应用「合盖不休眠」，关机重启不失效；
-/// 2. 持续防覆盖守护：当持久化为开启时，定期通过零子进程 IOKit 校验 SleepDisabled，若被第三方工具或电源切换重置则立即自动恢复；
+/// 2. 纯内核事件驱动防覆盖守护：通过 Darwin notify(3) 监听 powerd 偏好变更与供电切换，阻塞式 poll(-1) 实现 0 空闲定时唤醒，毫秒级拦截第三方重置；
 /// 3. 通过本地 Unix Domain Socket（root:admin 0660 + getpeereid 校验）响应白名单特权操作，免除重复输入密码；
 /// 4. 不提供任意 shell 执行接口，仅支持合盖不休眠开关、状态同步、HiDPI 覆盖文件写入/移除与卸载。
 public enum PrivilegedHelper {
     public static let label = "com.holmes.displayfocus.helper"
-    public static let protocolVersion = "0.8.2"
+    public static let protocolVersion = "0.8.3"
+    public static let defaultPowerNotifyNames = [
+        "com.apple.system.powermanagement.prefschange",
+        "com.apple.system.powermanagement.poweradapter",
+    ]
     public static let binaryPath = "/Library/PrivilegedHelperTools/\(label)"
     public static let plistPath = "/Library/LaunchDaemons/\(label).plist"
     public static let defaultSocketPath = "/var/run/\(label).sock"
@@ -447,28 +452,62 @@ public enum PrivilegedHelper {
         return try JSONDecoder().decode(HelperResponse.self, from: lineData)
     }
 
-    // MARK: - 守护进程主循环（root LaunchDaemon）
+    // MARK: - 守护进程主循环（root LaunchDaemon，纯内核事件驱动 · 零空闲定时唤醒）
 
     private static var daemonStopFlag: sig_atomic_t = 0
+    private static var stopPipeWriteFD: Int32 = -1
     private static var guardReassertCount: Int = 0
     private static var lastGuardReassertAt: TimeInterval? = nil
 
     static func requestDaemonStop() {
         daemonStopFlag = 1
+        let wfd = stopPipeWriteFD
+        if wfd >= 0 {
+            var byte: UInt8 = 1
+            _ = Darwin.write(wfd, &byte, 1)
+        }
     }
 
-    /// 启动 Unix Socket 服务，在启动时套用已持久化的「合盖不休眠」设置，并按固定间隔持续防第三方覆盖
+    private static func setNonBlocking(_ fd: Int32) {
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+    }
+
+    private static func drainNonBlocking(_ fd: Int32) {
+        var buf = [UInt8](repeating: 0, count: 64)
+        while Darwin.read(fd, &buf, buf.count) > 0 {}
+    }
+
+    /// 启动 Unix Socket 服务，开机自动套用持久化「合盖不休眠」，并通过内核 Darwin notify 事件实现 0 空闲定时唤醒的防覆盖守护
     public static func runDaemon(
         enforceBootConfig: Bool = true,
-        guardInterval: TimeInterval = 2.0,
+        guardInterval: TimeInterval = 0,
+        powerNotifyNames: [String] = defaultPowerNotifyNames,
         onReady: (() -> Void)? = nil
     ) throws {
         signal(SIGPIPE, SIG_IGN)
         daemonStopFlag = 0
         guardReassertCount = 0
         lastGuardReassertAt = nil
-        signal(SIGTERM) { _ in PrivilegedHelper.daemonStopFlag = 1 }
-        signal(SIGINT) { _ in PrivilegedHelper.daemonStopFlag = 1 }
+
+        // 自唤醒管道：SIGTERM / SIGINT / requestDaemonStop() 写入 1 字节立即唤醒阻塞式 poll(-1)
+        var stopFDs: [Int32] = [-1, -1]
+        guard Darwin.pipe(&stopFDs) == 0 else {
+            throw PrivilegedHelperError.ipcFailed("daemon pipe() 失败 (errno \(errno))")
+        }
+        setNonBlocking(stopFDs[0])
+        setNonBlocking(stopFDs[1])
+        stopPipeWriteFD = stopFDs[1]
+        defer {
+            stopPipeWriteFD = -1
+            Darwin.close(stopFDs[0])
+            Darwin.close(stopFDs[1])
+        }
+
+        signal(SIGTERM) { _ in PrivilegedHelper.requestDaemonStop() }
+        signal(SIGINT) { _ in PrivilegedHelper.requestDaemonStop() }
 
         if enforceBootConfig {
             enforcePersistedPowerOnBootAsync()
@@ -513,23 +552,80 @@ public enum PrivilegedHelper {
             throw PrivilegedHelperError.ipcFailed("daemon listen() 失败 (errno \(errno))")
         }
 
+        // 注册内核级电源/偏好变更文件描述符（notify_cancel 会自动关闭其 fd）
+        var notifyTokens: [Int32] = []
+        var notifyFDs: [Int32] = []
+        for name in powerNotifyNames {
+            var nfd: Int32 = -1
+            var token: Int32 = NOTIFY_TOKEN_INVALID
+            let status = name.withCString { cName in
+                notify_register_file_descriptor(cName, &nfd, 0, &token)
+            }
+            if status == NOTIFY_STATUS_OK && nfd >= 0 {
+                setNonBlocking(nfd)
+                notifyTokens.append(token)
+                notifyFDs.append(nfd)
+            }
+        }
+        defer {
+            for token in notifyTokens {
+                _ = notify_cancel(token)
+            }
+        }
+
         onReady?()
 
-        let pollMs: Int32 = guardInterval > 0 ? max(20, min(500, Int32(guardInterval * 1000))) : 500
+        // 纯事件驱动时 poll(-1) 无限期在内核中挂起（0 次空闲定时唤醒）；仅在显式指定 guardInterval 或内核 notify 不可用时启用定时回退
+        let effectiveInterval: TimeInterval = (guardInterval > 0)
+            ? guardInterval
+            : (notifyFDs.isEmpty ? 10.0 : 0)
+        let pollMs: Int32 = effectiveInterval > 0
+            ? max(20, min(5000, Int32(effectiveInterval * 1000)))
+            : -1
         var lastGuardUptime = ProcessInfo.processInfo.systemUptime
 
         while daemonStopFlag == 0 {
-            var pfd = pollfd(fd: serverFD, events: Int16(POLLIN), revents: 0)
-            let pr = Darwin.poll(&pfd, 1, pollMs)
-            if pr > 0 && (pfd.revents & Int16(POLLIN)) != 0 {
+            var pfds: [pollfd] = [
+                pollfd(fd: serverFD, events: Int16(POLLIN), revents: 0),
+                pollfd(fd: stopFDs[0], events: Int16(POLLIN), revents: 0),
+            ]
+            for nfd in notifyFDs {
+                pfds.append(pollfd(fd: nfd, events: Int16(POLLIN), revents: 0))
+            }
+
+            let pr = pfds.withUnsafeMutableBufferPointer { buf in
+                Darwin.poll(buf.baseAddress, nfds_t(buf.count), pollMs)
+            }
+            if pr < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+
+            if (pfds[1].revents & Int16(POLLIN)) != 0 {
+                drainNonBlocking(stopFDs[0])
+                if daemonStopFlag != 0 { break }
+            }
+
+            if (pfds[0].revents & Int16(POLLIN)) != 0 {
                 let clientFD = Darwin.accept(serverFD, nil, nil)
                 if clientFD >= 0 {
                     handleClient(fd: clientFD)
                 }
             }
-            if guardInterval > 0 {
+
+            var powerEventTriggered = false
+            for idx in 2..<pfds.count {
+                if (pfds[idx].revents & Int16(POLLIN)) != 0 {
+                    drainNonBlocking(pfds[idx].fd)
+                    powerEventTriggered = true
+                }
+            }
+            if powerEventTriggered && daemonStopFlag == 0 {
+                guardPersistedLidSleepIfNeeded()
+                lastGuardUptime = ProcessInfo.processInfo.systemUptime
+            } else if effectiveInterval > 0 && daemonStopFlag == 0 {
                 let now = ProcessInfo.processInfo.systemUptime
-                if now - lastGuardUptime >= guardInterval {
+                if now - lastGuardUptime >= effectiveInterval {
                     lastGuardUptime = now
                     guardPersistedLidSleepIfNeeded()
                 }

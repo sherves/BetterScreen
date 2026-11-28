@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import AppKit
+import notify
 
 /// Login and hotplug automation never restores a stored mode or uses mirroring.
 @MainActor
@@ -9,13 +10,17 @@ public final class AutoController {
     public static let changedNotification = Notification.Name("DisplayFocus.stateChanged")
     public private(set) var lastMessage = ""
     private var registered = false
+    private var reconfigCallbackAvailable = false
+    private var clamshellNotifyToken: Int32 = NOTIFY_TOKEN_INVALID
     private var pending: Task<Void, Never>?
     private var poll: Timer?
+    private var currentPollInterval: TimeInterval = 0
     private var wakeTokens: [NSObjectProtocol] = []
     private var stability = DisplayStabilityGate()
     private var notBefore: TimeInterval = 0
     private var actionsInWindow: [TimeInterval] = []
     private var lastEmergencyRecovery: TimeInterval = -100
+    private var lastNotifiedFingerprint = ""
     private init() {}
     public var enabled: Bool {
         get { Store.autoEnabled }
@@ -42,7 +47,17 @@ public final class AutoController {
                 AutoController.shared.schedule()
             }
         }, nil)
-        if err != .success { lastMessage = "显示器回调不可用，使用定时检查（\(err.rawValue)）" }
+        reconfigCallbackAvailable = (err == .success)
+        if !reconfigCallbackAvailable { lastMessage = "显示器回调不可用，使用定时检查（\(err.rawValue)）" }
+        // 监听内核合盖/开盖事件，稳态下无需 2 秒高频轮询也能即时响应开盖接管
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        if notify_register_dispatch("com.apple.system.powermanagement.clamshellstate", &token, DispatchQueue.main, { _ in
+            Task { @MainActor in
+                AutoController.shared.schedule(delay: 0.5)
+            }
+        }) == NOTIFY_STATUS_OK {
+            clamshellNotifyToken = token
+        }
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             wakeTokens.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
                 Task { @MainActor in
@@ -50,10 +65,19 @@ public final class AutoController {
                 }
             })
         }
-        poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+        setPollInterval(2.0)
+        schedule(delay: 0.5)
+    }
+    private func setPollInterval(_ interval: TimeInterval) {
+        guard abs(currentPollInterval - interval) > 0.1 || poll == nil else { return }
+        poll?.invalidate()
+        currentPollInterval = interval
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in
             Task { @MainActor in AutoController.shared.evaluate() }
         }
-        schedule(delay: 0.5)
+        // 允许系统进行定时器合并（Timer Coalescing），大幅降低稳态空闲唤醒功耗
+        timer.tolerance = interval >= 10 ? 5.0 : 0.25
+        poll = timer
     }
     public func schedule(delay: Double = 1.5) {
         pending?.cancel()
@@ -87,13 +111,26 @@ public final class AutoController {
         let panelActive = records.contains { $0.builtin && $0.active }
         let panelOff = records.contains { $0.builtin && !$0.active } || (!panelActive && DisplayTrial.hasRecoverableTicket)
         let lidClosed = DisplaySafety.isLidClosed
-        defer { NotificationCenter.default.post(name: Self.changedNotification, object: nil) }
+        var needsFastPoll = !reconfigCallbackAvailable
+        defer {
+            setPollInterval(needsFastPoll ? 2.0 : 30.0)
+            let stateSig = records.sorted { $0.id < $1.id }.map {
+                "\($0.id):\($0.active):\($0.online):\($0.mirror):\($0.width)x\($0.height):\($0.hz)"
+            }.joined(separator: ",")
+            let fp = "\(stateSig)|\(lidClosed)|\(HeadlessMode.isActive)|\(DisplayTrial.isPending)|\(lastMessage)"
+            if fp != lastNotifiedFingerprint {
+                lastNotifiedFingerprint = fp
+                NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+            }
+        }
         if HeadlessMode.isStarting {
+            needsFastPoll = true
             _ = stability.observe(nil, now: now)
             lastMessage = "正在切换至全黑无头模式…"
             return
         }
         if HeadlessMode.isActive {
+            needsFastPoll = true
             _ = stability.observe(nil, now: now)
             if HeadlessMode.isHostAlive {
                 lastMessage = "无头模式运行中（全黑实体屏 + 原生虚拟屏）；退出或重启自动恢复"
@@ -116,12 +153,14 @@ public final class AutoController {
         }
         // Safety recovery paths must never be delayed by a disable-retry cooldown.
         if panelOff && DisplayTrial.hasManagedTicket && !DisplayTrial.guardianAlive {
+            needsFastPoll = true
             AutomaticDisplayPolicy.pause("连接监控已退出，恢复内屏后自动重试")
             do { try DisplayManager.restoreBuiltin(); lastMessage = "已恢复内屏，稍后自动重新连接" }
             catch { lastMessage = "监控退出，恢复内屏未确认：\(error)" }
             return
         }
         if !usableExternal && panelOff && !DisplayTrial.transactionPending {
+            needsFastPoll = true
             _ = stability.observe(nil, now: now)
             if allowEmergencyRecovery(now: now) {
                 do {
@@ -139,11 +178,13 @@ public final class AutoController {
             return
         }
         guard AutomaticDisplayPolicy.retryAllowed else {
+            needsFastPoll = true
             lastMessage = (AutomaticDisplayPolicy.retry?.reason ?? "显示器配置暂不可用") + "；稍后自动重试"
             _ = stability.observe(nil, now: now)
             return
         }
         guard enabled, !DisplayTrial.transactionPending, records.contains(where: { $0.builtin && $0.usable }) else {
+            if DisplayTrial.transactionPending { needsFastPoll = true }
             _ = stability.observe(nil, now: now)
             return
         }
@@ -156,6 +197,7 @@ public final class AutoController {
             "\($0.identity):\($0.active):\($0.online):\($0.asleep):\($0.main):\($0.mirror):\($0.width)x\($0.height):\($0.pixelWidth)x\($0.pixelHeight):\($0.hz):\($0.x),\($0.y)"
         }.joined(separator: "|")
         guard stability.observe(signature, now: now), now >= notBefore else {
+            needsFastPoll = true
             lastMessage = "等待外屏连接与桌面配置稳定，保持当前刷新率"
             return
         }
@@ -165,6 +207,7 @@ public final class AutoController {
             try DisplayTrial.confirmAutomatically()
             lastMessage = "已自动仅外屏，保持原分辨率与刷新率"
         } catch {
+            needsFastPoll = true
             AutomaticDisplayPolicy.pause("自动关闭失败：\(error)")
             try? DisplayTrial.revert()
             lastMessage = "自动关闭暂未完成，恢复后稍后自动重试：\(error)"

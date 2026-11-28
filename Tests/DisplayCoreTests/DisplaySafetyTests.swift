@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import notify
 
 final class DisplaySafetyTests {
     func panel(_ id: UInt32 = 1, identity: String = "builtin", builtin: Bool = true,
@@ -600,6 +601,81 @@ final class DisplaySafetyTests {
         PrivilegedHelper.requestDaemonStop()
         expectEqual(doneSem.wait(timeout: .now() + 3), .success)
     }
+
+    func testPrivilegedHelperKernelEventDrivenGuardZeroPolling() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusEventGuard-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let sock = "/tmp/df-ev-\(UUID().uuidString.prefix(8)).sock"
+        let cfg = root.appendingPathComponent("power.json").path
+        let notifyName = "com.holmes.displayfocus.test.\(UUID().uuidString.prefix(8))"
+
+        let stateLock = NSLock()
+        var mockSleepDisabled = false
+
+        PrivilegedHelper.socketPathOverride = sock
+        PrivilegedHelper.configPathOverride = cfg
+        PrivilegedHelper.pmsetQueryOverride = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            return mockSleepDisabled
+        }
+        PrivilegedHelper.pmsetApplyOverride = { desired in
+            stateLock.lock(); mockSleepDisabled = desired; stateLock.unlock()
+            return .success(desired)
+        }
+        defer {
+            PrivilegedHelper.requestDaemonStop()
+            PrivilegedHelper.socketPathOverride = nil
+            PrivilegedHelper.configPathOverride = nil
+            PrivilegedHelper.pmsetApplyOverride = nil
+            PrivilegedHelper.pmsetQueryOverride = nil
+            _ = Darwin.unlink(sock)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let readySem = DispatchSemaphore(value: 0)
+        let doneSem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            // guardInterval = 0 => true blocking poll(-1), 0 idle timer wakeups
+            try? PrivilegedHelper.runDaemon(
+                enforceBootConfig: false,
+                guardInterval: 0,
+                powerNotifyNames: [notifyName],
+                onReady: { readySem.signal() }
+            )
+            doneSem.signal()
+        }
+        expectEqual(readySem.wait(timeout: .now() + 3), .success)
+
+        try PrivilegedHelper.setLidSleepDisabled(true)
+        expectEqual(PrivilegedHelper.status().reassertCount, 0)
+
+        // Flip externally without posting a notification -> stays false because there is zero polling
+        stateLock.lock(); mockSleepDisabled = false; stateLock.unlock()
+        Thread.sleep(forTimeInterval: 0.12)
+        stateLock.lock()
+        let stillFalseBeforeEvent = !mockSleepDisabled
+        stateLock.unlock()
+        expectTrue(stillFalseBeforeEvent)
+
+        // Now deliver a real Darwin kernel notification -> poll(-1) wakes instantaneously and restores true
+        let postStatus = notifyName.withCString { notify_post($0) }
+        expectEqual(postStatus, UInt32(NOTIFY_STATUS_OK))
+
+        var recovered = false
+        for _ in 0..<40 {
+            stateLock.lock(); recovered = mockSleepDisabled; stateLock.unlock()
+            if recovered { break }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+        expectTrue(recovered)
+        expectTrue(PrivilegedHelper.status().reassertCount >= 1)
+
+        // Self-pipe must wake blocking poll(-1) immediately on stop request
+        let stopStart = ProcessInfo.processInfo.systemUptime
+        PrivilegedHelper.requestDaemonStop()
+        expectEqual(doneSem.wait(timeout: .now() + 2), .success)
+        expectTrue(ProcessInfo.processInfo.systemUptime - stopStart < 1.0)
+    }
 }
 
 func expectThrows<T>(_ body: @autoclosure () throws -> T) {
@@ -655,13 +731,14 @@ struct RunSafetyChecks {
         try checks.testPrivilegedHelperUnixSocketRoundtripAndHiDPI()
         try checks.testPrivilegedHelperBootEnforcementReappliesPersistedNoSleep()
         try checks.testPrivilegedHelperActiveGuardRecoversExternalResetOnlyWhenPersistedTrue()
+        try checks.testPrivilegedHelperKernelEventDrivenGuardZeroPolling()
         let live = DisplaySafety.records()
         expectTrue(UUID(uuidString: DisplayTrial.bootIdentity) != nil)
         expectFalse(live.contains { $0.identity == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" })
         expectTrue(live.allSatisfy { CGDisplayVendorNumber($0.id) != UInt32.max && CGDisplayModelNumber($0.id) != UInt32.max })
         try checkIndependentWatchdog()
         try checkConfirmedMonitor()
-        print("PASS: 32 display automation, headless, power, hotkey & privileged-helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
+        print("PASS: 33 display automation, headless, power, hotkey & event-driven helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
     }
 }
 

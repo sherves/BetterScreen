@@ -1,5 +1,11 @@
 # Validation and remaining work
 
+## 0.8.3 — 2026-11-28 (Ultra-Low-Power Kernel Event-Driven Architecture)
+
+- Profiled live `DisplayFocus.app` (`0.8.2`) via `top` and `sample` on Apple M6 / macOS 27.2.1 and identified continuous 2.5%–4.9% background CPU caused by unconditional 2 Hz `recoveryTimer` assignments + 2s `AutoController` notification broadcasts invalidating `DisplayFocusApp.body` and triggering `NSStatusItem _redrawReplicantSnapshot`.
+- Fixed all GUI idle redraws (static cached menu icon, decoupled root `App` observation, on-demand `recoveryTimer`, popover-gated `Model.refresh()`, adaptive 30s coalesced `AutoController` fallback + `clamshellstate` kernel notify) and converted `com.holmes.displayfocus.helper` (`protocolVersion = 0.8.3`) to true blocking `poll(-1)` + Darwin `notify_register_file_descriptor` (`prefschange` & `poweradapter`) with 0 idle timer wakeups.
+- Added unit test #33 exercising live `notify_post` kernel wakeup on `poll(-1)` (33 checks + 2 independent watchdog fixtures passing) and verified post-install live CPU/idle-wakeup reduction on Apple M6.
+
 ## 0.8.2 — 2026-11-28 (Continuous Active Guard Against External `pmset` Resets)
 
 - Diagnosed real-world `Clamshell Sleep` on Apple M6 / macOS 27.2.1 while on battery power: 42 seconds after DisplayFocus set `SleepDisabled = 1` and persisted `power.json`, a third-party root XPC helper (`UURemoteHelper`, invoked by `UURemote`'s periodic `PreventSleepChecker` on battery) ran `/usr/bin/pmset disablesleep 0`, silently clearing `SleepDisabled` before the lid was closed.

@@ -58,7 +58,8 @@ struct MenuView: View {
         .frame(width: 408)
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(Theme.accent)
-        .onAppear { m.refreshPowerState() }
+        .onAppear { m.setPopoverVisible(true) }
+        .onDisappear { m.setPopoverVisible(false) }
     }
 
     // MARK: - 顶部
@@ -194,9 +195,9 @@ struct MenuView: View {
                  ? "全黑无头运行中：实体屏已关闭，虚拟屏按原生分辨率输出并保持唤醒；点上方按钮、按快捷键、运行 headless off 或重启 Mac 均可恢复。"
                  : (m.helperRunning
                     ? (m.helperNeedsUpdate
-                       ? "当前管理员后台服务为旧版，建议点上方按钮更新至 \(PrivilegedHelper.protocolVersion)：新增持续防覆盖守护，可拦截第三方软件（如远控工具）在用电池时重置合盖不休眠。"
-                       : "免密管理员服务已在后台运行：切换「合盖不休眠」免输密码，开启后关机重启自动恢复，并每 2 秒自动拦截第三方软件或电源切换对 SleepDisabled 的意外重置。")
-                    : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密、重启不失效且防第三方覆盖。"))
+                       ? "当前管理员后台服务为旧版，建议点上方按钮更新至 \(PrivilegedHelper.protocolVersion)：升级为纯内核事件驱动（0 空闲定时唤醒），毫秒级拦截第三方重置。"
+                       : "免密管理员服务已在后台运行：切换「合盖不休眠」免输密码，开启后关机重启自动恢复，并以纯内核事件驱动（0 空闲唤醒）实时拦截第三方软件或电源切换重置。")
+                    : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密、重启不失效且零功耗防第三方覆盖。"))
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 TagLabel(
@@ -443,7 +444,7 @@ struct MenuView: View {
                     ) { m.uninstallPrivilegedHelper() }
                 }
             }
-            Text("系统 LaunchDaemon（root）在开机时自动重新应用「合盖不休眠」，并每 2 秒零开销校验防止被第三方软件（如远控工具电源策略）或拔电事件重置；后续切换合盖不休眠与 HiDPI 均免输密码。")
+            Text("系统 LaunchDaemon（root）在开机时自动重新应用「合盖不休眠」，并以纯内核事件驱动（监听 powerd 偏好与供电事件，0 空闲定时唤醒）即时拦截第三方软件重置；后续切换合盖不休眠与 HiDPI 均免输密码。")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Card("无头模式快捷键", subtitle: "按下弹出确认窗，倒计时结束未取消将自动开启/退出无头模式", icon: "keyboard",

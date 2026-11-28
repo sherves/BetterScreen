@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.3 — 2026-11-28
+
+- **Ultra-Low-Power Event-Driven Architecture (超低功耗 · 纯内核事件驱动 + 零空转重绘)**:
+  - **Root LaunchDaemon (`com.holmes.displayfocus.helper`, protocol `0.8.3`)**:
+    - Replaced `poll(..., 500ms)` + 2-second periodic checking with true blocking `poll(-1)` on Unix socket + async-signal-safe self-pipe + Darwin kernel `notify_register_file_descriptor` on `com.apple.system.powermanagement.prefschange` and `com.apple.system.powermanagement.poweradapter`.
+    - Achieves **0 idle timer wakeups/sec** and **0.0% idle CPU**, while cutting reaction latency against external `pmset` resets from 2 seconds down to **<10ms**.
+  - **Menu Bar App (`DisplayFocus.app`)**:
+    - Eliminated the root cause of continuous 2.5%–4.9% background CPU usage discovered via live `sample` profiling:
+      1. Removed `@StateObject` observation from the root `DisplayFocusApp: App` scene and cached `MenuIcon.png` once so background state changes never invalidate `MenuBarExtra.label` or trigger `NSStatusItem _redrawReplicantSnapshot` bitmap renders.
+      2. Stopped `Model.recoveryTimer` (previously running at 2 Hz forever and firing `objectWillChange` on unchanged values) whenever no manual trial confirmation is pending.
+      3. Added popover visibility tracking (`onAppear`/`onDisappear`) so `Model` performs zero CoreGraphics mode scans or helper IPC pings while the menu bar popover is closed, refreshing immediately on open.
+  - **`AutoController`**:
+    - Only posts `AutoController.changedNotification` when observed display/automation state actually changes.
+    - Registers Darwin `com.apple.system.powermanagement.clamshellstate` kernel notifications for instant lid-open/close response, and adapts fallback timer cadence between `2s` (active transitions only) and `30s` with `5s` timer-coalescing tolerance in steady state.
+- Add unit test #33 verifying true `poll(-1)` kernel `notify_post` wakeup and immediate self-pipe shutdown (33 checks total).
+
 ## 0.8.2 — 2026-11-28
 
 - Add **Continuous Active No-Sleep Guard (持续防覆盖守护)** inside the root LaunchDaemon (`com.holmes.displayfocus.helper`, protocol `0.8.2`):

@@ -5,6 +5,7 @@ import DisplayCore
 
 @MainActor
 final class Model: ObservableObject {
+    static let shared = Model()
     @Published var displays: [DisplayInfo] = []
     @Published var selected: CGDirectDisplayID?
     @Published var groups: [ResolutionGroup] = []
@@ -38,38 +39,40 @@ final class Model: ObservableObject {
     @Published var busyAction: String? = nil
     private var recoveryTimer: Timer?
     private var tokens: [NSObjectProtocol] = []
+    private var isPopoverVisible = false
 
     init(observing: Bool = true) {
         refresh()
         // Read-only rendering for UI review; no timers, automation or gamma changes.
         guard observing else { return }
-        recoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                let wasPending = self.trialPending
-                self.trialPending = DisplayTrial.isPending
-                self.trialSeconds = DisplayTrial.secondsLeft
-                if wasPending && !self.trialPending {
-                    self.message = DisplayTrial.lastDetail
-                    self.refresh()
-                }
-            }
-        }
+        syncTrialTimerIfNeeded()
         for name in [NSApplication.didChangeScreenParametersNotification, AutoController.changedNotification] {
             tokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.syncTrialTimerIfNeeded()
+                    if self.isPopoverVisible { self.refresh() }
+                }
             })
         }
         // CLI 修改了调光设置 → 由本进程应用（gamma 修改在进程退出时会被系统还原）
         tokens.append(DistributedNotificationCenter.default().addObserver(forName: SoftwareLight.changedDistributed, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in SoftwareLight.reapplyAll(); self?.loadModes() }
+            Task { @MainActor in
+                SoftwareLight.reapplyAll()
+                if self?.isPopoverVisible == true { self?.loadModes() }
+            }
         })
-        // CLI 修改了无头模式或电源/保持唤醒设置 → 立即同步状态
+        // CLI 修改了无头模式或电源/保持唤醒设置 → 仅在弹窗打开时刷新 UI，避免后台空转重绘
         tokens.append(DistributedNotificationCenter.default().addObserver(forName: HeadlessMode.changedDistributed, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in
+                if self?.isPopoverVisible == true { self?.refresh() }
+            }
         })
         tokens.append(DistributedNotificationCenter.default().addObserver(forName: PowerManager.changedDistributed, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in KeepAwakeManager.syncWithPreference(); self?.refreshPowerState() }
+            Task { @MainActor in
+                KeepAwakeManager.syncWithPreference()
+                if self?.isPopoverVisible == true { self?.refreshPowerState() }
+            }
         })
         // 唤醒后系统会重置 gamma；同时若后台免密服务已启用，校验持久化合盖不休眠状态
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
@@ -80,7 +83,7 @@ final class Model: ObservableObject {
                     await Task.detached(priority: .utility) {
                         PowerManager.syncPersistedIfNeeded()
                     }.value
-                    self?.refreshPowerState()
+                    if self?.isPopoverVisible == true { self?.refreshPowerState() }
                 }
             })
         }
@@ -90,7 +93,7 @@ final class Model: ObservableObject {
             await Task.detached(priority: .utility) {
                 PowerManager.syncPersistedIfNeeded()
             }.value
-            self?.refreshPowerState()
+            if self?.isPopoverVisible == true { self?.refreshPowerState() }
         }
         KeepAwakeManager.syncWithPreference()
         GlobalHotKeyManager.shared.onHeadlessHotKey = { [weak self] in
@@ -100,17 +103,56 @@ final class Model: ObservableObject {
         AutoController.shared.start()
         SoftwareLight.reapplyAll()
     }
+    func setPopoverVisible(_ visible: Bool) {
+        isPopoverVisible = visible
+        if visible {
+            syncTrialTimerIfNeeded()
+            refresh()
+        }
+    }
+    private func syncTrialTimerIfNeeded() {
+        let pending = DisplayTrial.isPending
+        let secs = pending ? DisplayTrial.secondsLeft : 0
+        if trialPending != pending { trialPending = pending }
+        if trialSeconds != secs { trialSeconds = secs }
+        if pending {
+            guard recoveryTimer == nil else { return }
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    let wasPending = self.trialPending
+                    let nowPending = DisplayTrial.isPending
+                    let nowSecs = nowPending ? DisplayTrial.secondsLeft : 0
+                    if self.trialPending != nowPending { self.trialPending = nowPending }
+                    if self.trialSeconds != nowSecs { self.trialSeconds = nowSecs }
+                    if !nowPending {
+                        self.recoveryTimer?.invalidate()
+                        self.recoveryTimer = nil
+                        if wasPending {
+                            self.message = DisplayTrial.lastDetail
+                            if self.isPopoverVisible { self.refresh() }
+                        }
+                    }
+                }
+            }
+            timer.tolerance = 0.1
+            recoveryTimer = timer
+        } else if let t = recoveryTimer {
+            t.invalidate()
+            recoveryTimer = nil
+        }
+    }
     var helperNeedsUpdate: Bool {
         helperRunning && helperVersion != PrivilegedHelper.protocolVersion
     }
     var helperStatusText: String {
         if helperRunning {
             if helperNeedsUpdate {
-                return "运行中（建议更新至 \(PrivilegedHelper.protocolVersion) 开启持续防覆盖）"
+                return "运行中（建议更新至 \(PrivilegedHelper.protocolVersion) 启用零唤醒事件驱动）"
             }
             return helperReassertCount > 0
-                ? "运行中（开机自启 · 免密 · 已拦截重置 \(helperReassertCount) 次）"
-                : "运行中（开机自启 · 免密 · 持续防覆盖）"
+                ? "运行中（事件驱动 · 0 空闲唤醒 · 已拦截 \(helperReassertCount) 次）"
+                : "运行中（事件驱动 · 免密 · 0 空闲唤醒）"
         }
         return helperInstalled ? "已安装（未运行）" : "未安装"
     }

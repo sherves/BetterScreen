@@ -100,7 +100,7 @@ case "helper":
         print("管理员免密后台服务：\(hs.running ? "运行中（版本 \(hs.version ?? "未知")）\(verNote)" : (hs.installed ? "已安装（未运行）" : "未安装"))")
         print("持久化配置（\(PrivilegedHelper.configPath)）：\(hs.persistedLidSleepDisabled.map { $0 ? "永久开启合盖不休眠（重启保留 · 防外部覆盖）" : "永久关闭合盖不休眠" } ?? "无")")
         if hs.running && !hs.needsUpdate {
-            let guardInfo = hs.reassertCount > 0 ? "已启用（已自动拦截外部重置 \(hs.reassertCount) 次）" : "已启用（每 2 秒零子进程校验）"
+            let guardInfo = hs.reassertCount > 0 ? "已启用（纯内核事件驱动 · 已拦截外部重置 \(hs.reassertCount) 次）" : "已启用（纯内核事件驱动 · 0 空闲定时唤醒）"
             print("持续防覆盖守护：\(guardInfo)")
         }
         print("当前生效状态：\(PowerManager.isLidSleepDisabled ? "合盖不休眠已开启 (SleepDisabled = 1)" : "正常合盖休眠 (SleepDisabled = 0)")")

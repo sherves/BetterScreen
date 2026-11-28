@@ -1,0 +1,1 @@
+f0a45566fd627e406b5a32819a93ed9955eafe30ff3b02fbe6099a88dcd005aa  DisplayFocus-0.8.3-macOS-arm64.zip

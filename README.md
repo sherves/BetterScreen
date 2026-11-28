@@ -32,7 +32,7 @@ Want to keep your MacBook lid **open** for better cooling, keyboard, trackpad, a
 | **Auto External-Only (Open-Lid)** | Shut off the built-in display automatically when plugged into an external monitor — keep lid open for thermals, keyboard & Touch ID | Native **Apple Silicon (`arm64`)** & Intel support; preserves native resolution & high refresh rate (e.g. `2560×1440@144Hz`); **~1s auto-recovery on HDMI unplug** including Apple Silicon headless-fallback recovery |
 | **All-Black True Headless Mode** | Keep every physical screen completely dark while RustDesk / remote desktop renders a crisp Retina desktop | Spawns native `CGVirtualDisplay` matching your MacBook's built-in HiDPI resolution (e.g. `1512×982 HiDPI / 3024×1964`), holds wake assertions, disables all physical screens at `.forSession` scope — **reboot 100% cancels headless** |
 | **Global Hotkey + Anti-Misclick Countdown** | Toggle headless mode from any app or remote session without Accessibility permissions | Carbon `RegisterEventHotKey` (default `⌃⌥⌘H`, customizable in Settings) pops an always-on-top countdown confirmation panel (3/5/8/10s): hands-free auto-confirm for remote use, `Esc` / Cancel to abort locally |
-| **Permanent Lid-Closed No-Sleep** | Run closed-lid AI tasks, builds, or remote sessions without macOS or third-party apps resetting `SleepDisabled` | Persists `/Library/Application Support/DisplayFocus/power.json`; root `LaunchDaemon` re-applies `pmset -a disablesleep 1` on every boot **and** actively guards via 2s zero-subprocess IOKit readback against external resets (e.g., remote apps resetting sleep on battery) |
+| **Permanent Lid-Closed No-Sleep** | Run closed-lid AI tasks, builds, or remote sessions without macOS or third-party apps resetting `SleepDisabled` | Persists `/Library/Application Support/DisplayFocus/power.json`; root `LaunchDaemon` re-applies `pmset -a disablesleep 1` on boot **and** uses kernel event-driven `notify(3)` + `poll(-1)` (**0 idle timer wakeups**) to instantaneously block external resets |
 | **One-Time Auth, Passwordless Forever** | Stop typing your admin password every time you toggle lid-sleep or HiDPI overrides | Optional locked-down `root` helper (`com.holmes.displayfocus.helper`) over a `root:admin` (`0660`) Unix socket with `getpeereid` verification & strict JSON allowlist (**no arbitrary shell execution**) |
 | **Built-In Display Toolbox** | Everyday screen tweaks without installing 4 separate utilities | Zero-password IOKit Keep-Awake, per-display refresh-rate & resolution/HiDPI switcher, software gamma dimming & warm/cool scenes (Day/Read/Movie/Night), and global macOS text size presets |
 
@@ -50,8 +50,8 @@ Want to keep your MacBook lid **open** for better cooling, keyboard, trackpad, a
 
 Prebuilt ad-hoc signed app bundles (with SHA-256 checksums) are available in `Downloads/`:
 
-- **Apple Silicon (`arm64`, M-series Macs — Recommended, v0.8.2)**:
-  - [`Downloads/0.8.2/DisplayFocus-0.8.2-macOS-arm64.zip`](Downloads/0.8.2/DisplayFocus-0.8.2-macOS-arm64.zip) ([SHA256](Downloads/0.8.2/SHA256SUMS.txt))
+- **Apple Silicon (`arm64`, M-series Macs — Recommended, v0.8.3)**:
+  - [`Downloads/0.8.3/DisplayFocus-0.8.3-macOS-arm64.zip`](Downloads/0.8.3/DisplayFocus-0.8.3-macOS-arm64.zip) ([SHA256](Downloads/0.8.3/SHA256SUMS.txt))
 - **Intel (`x86_64`, v0.5.0)**:
   - [`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) ([SHA256](Downloads/0.5.0/SHA256SUMS.txt))
 
@@ -66,7 +66,7 @@ Requirements: macOS 13+, Swift Command Line Tools or Xcode, and an awake graphic
 ```bash
 git clone https://github.com/sherves/MacDisplaySwitch.git
 cd MacDisplaySwitch
-bash scripts/check.sh   # 32 automated safety, IPC, active-guard & watchdog process checks
+bash scripts/check.sh   # 33 automated safety, IPC, kernel-event guard & watchdog process checks
 bash scripts/build.sh   # Produces build/DisplayFocus.app and .build/release/displayfocus
 ```
 
@@ -134,7 +134,7 @@ See [DESIGN.md](DESIGN.md), [TESTING.md](TESTING.md), [CHANGELOG.md](CHANGELOG.m
 
 ## Validation & Known Boundaries
 
-- **0.8.2 (Apple Silicon `arm64`)**: Passed 32 automated checks (including live POSIX `AF_UNIX` helper IPC, `getpeereid` admin auth, HiDPI path-traversal rejection, simulated-reboot boot-enforcement, and active external-reset guard recovery tests), independent watchdog fixtures, zero-warning release build, and strict ad-hoc signature verification on Apple M6 / macOS 27.2.1.
+- **0.8.3 (Apple Silicon `arm64`)**: Ultra-low-power event-driven architecture (0 idle timer wakeups in root daemon via Darwin `notify_register_file_descriptor` + `poll(-1)`, zero idle status-bar redraws & popover-gated UI refresh in `DisplayFocus.app`). Passed 33 automated checks (including live `notify_post` kernel wakeup, POSIX `AF_UNIX` helper IPC, `getpeereid` admin auth, HiDPI path-traversal rejection, and simulated-reboot boot-enforcement tests), independent watchdog fixtures, zero-warning release build, and strict ad-hoc signature verification on Apple M6 / macOS 27.2.1.
 - **0.6.x–0.7.0 (Apple Silicon `arm64`)**: Live hardware readback verified open-lid disable/confirm/enable/revert preserving `2560×1440@144Hz`, physical HDMI unplug headless-fallback recovery, and `CGVirtualDisplay` runtime verification.
 - **0.5.0 (Intel `x86_64`)**: Validated on Intel/OpenCore RTX 3060 Laptop (macOS 26.7.1) with LaunchAgent auto-switch and `2560×1440@144Hz` preservation.
 - **Boundaries**: Uses private SkyLight (`CGSConfigureDisplayEnabled` / `SLSConfigureDisplayEnabled`) and CoreGraphics (`CGVirtualDisplay`) APIs whose behavior may change in future macOS releases. Please remember to disable **Lid-Closed No-Sleep** before putting your MacBook into a backpack to prevent overheating.
@@ -155,8 +155,8 @@ See [DESIGN.md](DESIGN.md), [TESTING.md](TESTING.md), [CHANGELOG.md](CHANGELOG.m
    - **重启 100% 自动取消**：虚拟屏与物理屏停用均严格限定在当前会话（`.forSession` + `kern.bootsessionuuid`），随时可通过菜单栏、快捷键、`headless off` 或直接重启 Mac 恢复所有物理屏幕，绝不锁死黑屏。
 3. **全局快捷键 + 防误触倒计时弹窗**
    - 基于系统 Carbon 全局热键（默认 `⌃⌥⌘H`，**无需辅助功能权限**，设置页可自由录制或停用），任意界面或远控中按下即弹出置顶确认窗：默认 5 秒（支持 3/5/8/10 秒）无操作自动生效，按 `Esc` 或点「取消」即可阻止误切。
-4. **真正永久的「合盖不休眠」· 重启保留 + 防第三方软件覆盖**
-   - macOS 原生 `pmset -a disablesleep 1` 在关机/重启后会被系统重置，且部分远控软件（如 UU 远程在电池供电下）还会定期把它悄悄改回 `0`。`0.8.2` 通过系统级 `root` 后台服务（`LaunchDaemon`）将配置持久化至 `/Library/Application Support/DisplayFocus/power.json`，**每次开机自动重新生效**，并在开启期间每 2 秒通过零子进程 IOKit 校验自动拦截第三方软件或电源切换引发的意外重置（装包携带前请记得关闭，防止闷热）。
+4. **真正永久的「合盖不休眠」· 重启保留 + 零功耗内核级防覆盖**
+   - macOS 原生 `pmset -a disablesleep 1` 在关机/重启后会被系统重置，且部分远控软件在电池供电下还会定期把它悄悄改回 `0`。`0.8.3` 通过系统级 `root` 后台服务（`LaunchDaemon`）将配置持久化至 `/Library/Application Support/DisplayFocus/power.json`，**每次开机自动重新生效**，并以**纯内核事件驱动（`notify(3)` + `poll(-1)`，空闲 0 定时唤醒、0.0% CPU）**毫秒级拦截第三方软件或电源切换引发的意外重置（装包携带前请记得关闭，防止闷热）。
 5. **一次授权，后续永久免输密码**
    - 首次通过 macOS Touch ID / 密码授权安装受限的 `root` 后台服务（`root:wheel 0755`，本地 `root:admin 0660` Unix Socket + `getpeereid` 管理员校验，严格白名单、禁止任意 shell）后，以后无论在菜单栏还是终端切换 **合盖不休眠（`nosleep` / `allowsleep`）** 或 **写入/移除 HiDPI 覆盖文件**，全部零弹窗秒切。
 6. **内置实用显示工具箱**
@@ -164,7 +164,7 @@ See [DESIGN.md](DESIGN.md), [TESTING.md](TESTING.md), [CHANGELOG.md](CHANGELOG.m
 
 ### 快速安装与使用
 
-- **Apple Silicon（M 系列 Mac，推荐 0.8.2）**：下载 [`DisplayFocus-0.8.2-macOS-arm64.zip`](Downloads/0.8.2/DisplayFocus-0.8.2-macOS-arm64.zip)，解压后把完整 `DisplayFocus.app` 拖入「应用程序」打开。
+- **Apple Silicon（M 系列 Mac，推荐 0.8.3）**：下载 [`DisplayFocus-0.8.3-macOS-arm64.zip`](Downloads/0.8.3/DisplayFocus-0.8.3-macOS-arm64.zip)，解压后把完整 `DisplayFocus.app` 拖入「应用程序」打开。
 - **Intel Mac（x86_64，0.5.0）**：下载 [`DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip)。
 - 打开应用后点击菜单栏 **DisplayFocus** 图标：
   - 点击 **「开启免密管理员服务（仅授权一次 · 重启保留）」**（或首次直接点击「合盖不休眠」/ 终端运行 `displayfocus helper install`），授权一次后即可永久免密并跨重启保持合盖不休眠。
