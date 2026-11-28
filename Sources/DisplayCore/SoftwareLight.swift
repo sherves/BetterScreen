@@ -67,8 +67,12 @@ public enum SoftwareLight {
     struct Ramp { var r: [CGGammaValue], g: [CGGammaValue], b: [CGGammaValue] }
 
     private static let lock = NSLock()
-    /// 本进程首次修改前捕获的原始 gamma 表（按显示器 ID）
-    nonisolated(unsafe) private static var originals: [CGDirectDisplayID: Ramp] = [:]
+    /// 本进程首次修改前捕获的原始 gamma 表（按稳定的 厂商-型号-序列号 键）
+    nonisolated(unsafe) private static var originals: [String: Ramp] = [:]
+    private static let saveQueue = DispatchQueue(label: "com.holmes.displayfocus.lightSave", qos: .utility)
+    private static let saveDebounceInterval: TimeInterval = 0.15
+    nonisolated(unsafe) private static var pendingSaves: [String: LightSetting] = [:]
+    nonisolated(unsafe) private static var pendingSaveWorkItem: DispatchWorkItem?
 
     // MARK: 原始表
     static func readRamp(_ id: CGDirectDisplayID) -> Ramp? {
@@ -86,15 +90,29 @@ public enum SoftwareLight {
         return Ramp(r: v, g: v, b: v)
     }
     static func original(_ id: CGDirectDisplayID) -> Ramp {
-        lock.lock(); defer { lock.unlock() }
-        if let o = originals[id] { return o }
-        let o = readRamp(id) ?? identity()
-        originals[id] = o
-        return o
+        let dKey = ModeMemory.displayKey(id)
+        lock.lock()
+        if let o = originals[dKey] {
+            lock.unlock()
+            return o
+        }
+        lock.unlock()
+        if let captured = readRamp(id) {
+            lock.lock()
+            if originals[dKey] == nil {
+                originals[dKey] = captured
+            }
+            let result = originals[dKey] ?? captured
+            lock.unlock()
+            return result
+        }
+        // 读取失败（如屏幕休眠）时仅临时使用线性表，绝不永久缓存合成 identity
+        return identity()
     }
     public static func hasCapturedOriginal(_ id: CGDirectDisplayID) -> Bool {
+        let dKey = ModeMemory.displayKey(id)
         lock.lock(); defer { lock.unlock() }
-        return originals[id] != nil
+        return originals[dKey] != nil
     }
 
     // MARK: 色温增益
@@ -119,7 +137,6 @@ public enum SoftwareLight {
         let r = o.r.map { $0 * f * k.r }
         let g = o.g.map { $0 * f * k.g }
         let b = o.b.map { $0 * f * k.b }
-        DisplayManager.notifySelfChange()
         let e = CGSetDisplayTransferByTable(id, UInt32(r.count), r, g, b)
         guard e == .success else { throw LightError.cg("CGSetDisplayTransferByTable", e) }
     }
@@ -131,12 +148,54 @@ public enum SoftwareLight {
               let v = try? JSONDecoder().decode([String: LightSetting].self, from: d) else { return [:] }
         return v
     }
-    private static func save(_ id: CGDirectDisplayID, _ s: LightSetting) {
-        var v = all(); v[ModeMemory.displayKey(id)] = s
-        if let d = try? JSONEncoder().encode(v) { Store.defaults.set(d, forKey: key) }
+    private static func saveDebounced(_ id: CGDirectDisplayID, _ s: LightSetting) {
+        let dKey = ModeMemory.displayKey(id)
+        lock.lock()
+        pendingSaves[dKey] = s
+        pendingSaveWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            Self.flushPendingSaves()
+        }
+        pendingSaveWorkItem = item
+        lock.unlock()
+        saveQueue.asyncAfter(deadline: .now() + saveDebounceInterval, execute: item)
+    }
+    private static func saveImmediate(_ id: CGDirectDisplayID, _ s: LightSetting) {
+        let dKey = ModeMemory.displayKey(id)
+        lock.lock()
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        var merged = all()
+        for (k, val) in pendingSaves { merged[k] = val }
+        merged[dKey] = s
+        pendingSaves.removeAll()
+        if let d = try? JSONEncoder().encode(merged) { Store.defaults.set(d, forKey: key) }
+        lock.unlock()
+    }
+    public static func flushPendingSaves() {
+        lock.lock()
+        guard !pendingSaves.isEmpty else {
+            pendingSaveWorkItem = nil
+            lock.unlock()
+            return
+        }
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        var merged = all()
+        for (k, val) in pendingSaves { merged[k] = val }
+        pendingSaves.removeAll()
+        if let d = try? JSONEncoder().encode(merged) { Store.defaults.set(d, forKey: key) }
+        lock.unlock()
     }
     public static func setting(for id: CGDirectDisplayID) -> LightSetting {
-        all()[ModeMemory.displayKey(id)] ?? LightSetting(scene: .day)
+        let dKey = ModeMemory.displayKey(id)
+        lock.lock()
+        if let pending = pendingSaves[dKey] {
+            lock.unlock()
+            return pending
+        }
+        lock.unlock()
+        return all()[dKey] ?? LightSetting(scene: .day)
     }
 
     // MARK: 高层操作（保存 + 应用）
@@ -148,31 +207,43 @@ public enum SoftwareLight {
         if let b = brightness { s.brightness = min(max(b, 0), 100) }
         if let t = temperature { s.temperature = min(max(t, 0), 100) }
         s.scene = LightScene.allCases.first { $0.brightness == s.brightness && $0.temperature == s.temperature }
-        save(id, s)
-        if applyNow { try apply(id, s) }
+        if applyNow {
+            try apply(id, s)
+            saveDebounced(id, s)
+        } else {
+            saveImmediate(id, s)
+        }
         return s
     }
 
     @discardableResult
     public static func applyScene(_ id: CGDirectDisplayID, _ sc: LightScene, applyNow: Bool = true) throws -> LightSetting {
         let s = LightSetting(brightness: sc.brightness, temperature: sc.temperature, scene: sc)
-        save(id, s)
+        saveImmediate(id, s)
         if applyNow { try apply(id, s) }
         return s
     }
 
-    /// 恢复软件调整：写回本进程捕获的原始表；若本进程未修改过，则调用 CGDisplayRestoreColorSyncSettings
+    /// 恢复软件调整：写回本进程捕获的原始表；若本进程未修改过，则调用 CGDisplayRestoreColorSyncSettings 并重新套用其他显示器设置
     @discardableResult
     public static func reset(_ id: CGDirectDisplayID, applyNow: Bool = true) -> LightSetting {
         let s = LightSetting(scene: .day)
-        save(id, s)
+        saveImmediate(id, s)
         guard applyNow else { return s }
-        DisplayManager.notifySelfChange()
-        lock.lock(); let o = originals[id]; originals[id] = nil; lock.unlock()
+        let dKey = ModeMemory.displayKey(id)
+        lock.lock(); let o = originals.removeValue(forKey: dKey); lock.unlock()
+        var usedGlobalRestore = false
         if let o {
-            if CGSetDisplayTransferByTable(id, UInt32(o.r.count), o.r, o.g, o.b) != .success { CGDisplayRestoreColorSyncSettings() }
+            if CGSetDisplayTransferByTable(id, UInt32(o.r.count), o.r, o.g, o.b) != .success {
+                CGDisplayRestoreColorSyncSettings()
+                usedGlobalRestore = true
+            }
         } else {
             CGDisplayRestoreColorSyncSettings()
+            usedGlobalRestore = true
+        }
+        if usedGlobalRestore {
+            reapplyAll()
         }
         return s
     }

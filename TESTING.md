@@ -1,5 +1,17 @@
 # Validation and remaining work
 
+## 0.8.4 — 2026-11-28 (Security, Recovery & Concurrency Hardening Audit)
+
+- Conducted a full adversarial security, concurrency, and macOS systems audit of the v0.8.3 codebase and remediated all 19 P0–P3 findings across the root LaunchDaemon helper, display/headless recovery state machines, SwiftUI/AppKit popover lifecycle, CLI, and source manifest.
+- Expanded `scripts/check.sh` from 33 to **37 automated fixture checks** + 2 independent live watchdog processes + **`SOURCE-SHA256.json` manifest integrity verification**:
+  - Updated HiDPI IPC test to valid strict P1 #8 schema and added negative IPC assertions rejecting path traversal, missing required fields, arbitrary key injection (`IODisplayEDID`), mismatched vendor/product IDs, and malformed `scale-resolutions` byte lengths.
+  - Moved all helper Unix socket fixture paths into `FileManager.default.temporaryDirectory` (`< 100` bytes) and added `makeSockAddr` `>= 104`-byte rejection plus `buildInstallShell` root-staging / `umask 022` / `codesign --verify --strict` / `mv -f` / `shasum -a 256` / no-`/var/folders` assertions.
+  - Added #34 passwordless `"uninstall"` IPC synchronous cleanup & daemon exit check.
+  - Added #35 real-pipe `POLLHUP`/EOF recovery check (`drainNonBlocking` + `notifyRegisterOverride`/`notifyCancelOverride`) verifying dead-fd cancellation without busy-spin.
+  - Added #36 `HeadlessMode` `recoveryFailed` / stale `"starting"` & `"exiting"` detection and orphaned `DisplayTrial` `"handedOff"` ticket recovery checks.
+  - Added #37 in-place log capping (preserving inode `st_ino`) and `guardPersistedLidSleepIfNeeded` 6-per-60s rate-limit backoff checks.
+- Verified `bash scripts/check.sh` (37 checks + 2 watchdog fixtures + `SOURCE-SHA256.json` match) and `bash scripts/build.sh` (zero-warning native `arm64` release build + strict ad-hoc signature verification) cleanly without mutating live displays or real preferences.
+
 ## 0.8.3 — 2026-11-28 (Ultra-Low-Power Kernel Event-Driven Architecture)
 
 - Profiled live `DisplayFocus.app` (`0.8.2`) via `top` and `sample` on Apple M6 / macOS 27.2.1 and identified continuous 2.5%–4.9% background CPU caused by unconditional 2 Hz `recoveryTimer` assignments + 2s `AutoController` notification broadcasts invalidating `DisplayFocusApp.body` and triggering `NSStatusItem _redrawReplicantSnapshot`.

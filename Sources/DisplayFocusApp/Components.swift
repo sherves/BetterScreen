@@ -222,7 +222,9 @@ struct AutoHeightScroll<Content: View>: View {
             content.background(GeometryReader { g in Color.clear.preference(key: HeightKey.self, value: g.size.height) })
         }
         .frame(height: min(max(height, 40), maxHeight))
-        .onPreferenceChange(HeightKey.self) { h in height = h }
+        .onPreferenceChange(HeightKey.self) { h in
+            if abs(height - h) > 0.5 { height = h }
+        }
     }
 }
 

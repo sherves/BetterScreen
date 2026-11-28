@@ -23,8 +23,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>DisplayFocus</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.8.3</string>
-<key>CFBundleVersion</key><string>20261128.4</string>
+<key>CFBundleShortVersionString</key><string>0.8.4</string>
+<key>CFBundleVersion</key><string>20261128.5</string>
 <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>

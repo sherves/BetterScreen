@@ -18,6 +18,11 @@ public enum LoginAgent {
     }
     private static var domain: String { "gui/\(getuid())" }
 
+    /// 检查当前登录会话的 launchd 是否已托管本 LaunchAgent（用于判断是否会自动拉起）
+    public static var isManagedByLaunchd: Bool {
+        Proc.run("/bin/launchctl", ["print", "\(domain)/\(label)"]).status == 0
+    }
+
     /// 写入 plist 并 bootstrap；返回非致命警告（文件已写入，下次登录仍会生效）
     @discardableResult
     public static func enable() throws -> String? {

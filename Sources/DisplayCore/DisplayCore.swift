@@ -113,7 +113,6 @@ public enum DisplayManager {
     public static func setMode(display id: CGDirectDisplayID, modeID: Int32, permanent: Bool = true, remember: Bool = true) throws {
         guard !DisplayTrial.isPending else { throw SafetyError.refused("请先确认或恢复内屏关闭测试，再调整模式") }
         guard let mode = rawModes(id).first(where: { $0.ioDisplayModeID == modeID }) else { throw DisplayError.notFound(id) }
-        notifySelfChange()
         try configure("CGConfigureDisplayWithDisplayMode", permanent: permanent) { CGConfigureDisplayWithDisplayMode($0, id, mode, nil) }
         let expected = toInfo(mode)
         var actual = CGDisplayCopyDisplayMode(id).map(toInfo)
@@ -134,7 +133,6 @@ public enum DisplayManager {
     }
 
     public static func stopMirroring() throws {
-        notifySelfChange()
         try configure("CGConfigureDisplayMirrorOfDisplay(off)", permanent: false) { cfg in
             for d in displays() where d.mirrorsDisplay != kCGNullDirectDisplay {
                 let e = CGConfigureDisplayMirrorOfDisplay(cfg, d.id, kCGNullDirectDisplay)
@@ -185,7 +183,6 @@ public enum DisplayManager {
     /// Low-level operation is internal; all disabling goes through the independent recovery guard.
     static func configureEnabled(_ id: CGDirectDisplayID, _ on: Bool, permanent: Bool = false) throws {
         guard let fn = enableFn else { throw DisplayError.privateAPIUnavailable }
-        notifySelfChange()
         try configure("CGSConfigureDisplayEnabled", permanent: permanent) { fn($0, id, on) }
     }
     public static func setEnabled(_ id: CGDirectDisplayID, _ on: Bool) throws {
@@ -282,7 +279,6 @@ public enum DisplayManager {
             throw DisplayError.notFound(id)
         }
         if target.main { return }
-        notifySelfChange()
         try configure("设置主屏", permanent: false) { cfg in
             for d in records where d.active {
                 let e = CGConfigureDisplayOrigin(cfg, d.id, d.x - target.x, d.y - target.y)
@@ -297,7 +293,6 @@ public enum DisplayManager {
             throw DisplayError.noExternal
         }
         if target.main { return }
-        notifySelfChange()
         try configure("设置外屏为主屏", permanent: false) { cfg in
             for d in records where d.active {
                 let e = CGConfigureDisplayOrigin(cfg, d.id, d.x - target.x, d.y - target.y)
@@ -310,7 +305,6 @@ public enum DisplayManager {
         // Bring back the freshly identified builtin FIRST, even if the external was unplugged.
         try enableBuiltin()
         let now = DisplaySafety.records()
-        notifySelfChange()
         try configure("恢复显示配置", permanent: false) { cfg in
             for old in before where old.active {
                 guard let current = now.first(where: { $0.identity == old.identity }) else { continue }
@@ -357,14 +351,6 @@ public enum DisplayManager {
             }
         }
         builtinState = .enabled
-    }
-
-    /// 通知自动模式：接下来的重新配置事件是我们自己触发的
-    public static func notifySelfChange() {
-        Store.defaults.set(Date().timeIntervalSince1970, forKey: "DisplayFocus.lastSelfChange")
-    }
-    public static var lastSelfChange: Date {
-        Date(timeIntervalSince1970: Store.defaults.double(forKey: "DisplayFocus.lastSelfChange"))
     }
 }
 

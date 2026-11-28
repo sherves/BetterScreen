@@ -25,6 +25,7 @@ final class Model: ObservableObject {
     @Published var trialSeconds = 0
     @Published var trialPending = false
     @Published var headlessActive = false
+    @Published var headlessRecoverable = false
     @Published var headlessSummary = "未开启"
     @Published var lidSleepDisabled = false
     @Published var persistedLidSleepDisabled: Bool? = nil
@@ -40,9 +41,17 @@ final class Model: ObservableObject {
     private var recoveryTimer: Timer?
     private var tokens: [NSObjectProtocol] = []
     private var isPopoverVisible = false
+    private var powerRefreshGeneration: UInt64 = 0
+    private var isRestarting = false
+
+    private struct PowerStateSnapshot: Sendable {
+        let helper: HelperStatus
+        let lidSleepDisabled: Bool
+        let powerSource: PowerSource
+    }
 
     init(observing: Bool = true) {
-        refresh()
+        refresh(syncPower: !observing)
         // Read-only rendering for UI review; no timers, automation or gamma changes.
         guard observing else { return }
         syncTrialTimerIfNeeded()
@@ -104,8 +113,9 @@ final class Model: ObservableObject {
         SoftwareLight.reapplyAll()
     }
     func setPopoverVisible(_ visible: Bool) {
+        let wasVisible = isPopoverVisible
         isPopoverVisible = visible
-        if visible {
+        if visible && !wasVisible {
             syncTrialTimerIfNeeded()
             refresh()
         }
@@ -165,27 +175,65 @@ final class Model: ObservableObject {
         }
         return "未启用持久化（重启会被系统重置）"
     }
-    func refreshPowerState() {
+    private nonisolated static func loadPowerStateSnapshot() -> PowerStateSnapshot {
         let hs = PrivilegedHelper.status()
-        helperInstalled = hs.installed
-        helperRunning = hs.running
-        helperVersion = hs.version
-        helperReassertCount = hs.reassertCount
-        persistedLidSleepDisabled = hs.persistedLidSleepDisabled
-        lidSleepDisabled = hs.actualLidSleepDisabled ?? PowerManager.isLidSleepDisabled
-        powerSource = PowerManager.powerSource
+        let lidSleep = hs.actualLidSleepDisabled ?? PowerManager.isLidSleepDisabled
+        let source = PowerManager.powerSource
+        return PowerStateSnapshot(helper: hs, lidSleepDisabled: lidSleep, powerSource: source)
+    }
+
+    private func syncLocalPowerPreferences() {
         keepAwakeOn = Store.keepAwakeEnabled
         headlessHotKey = Store.headlessHotKey
         headlessHotKeyDelay = Store.headlessHotKeyCountdown
     }
+
+    private func applyPowerState(_ snap: PowerStateSnapshot) {
+        helperInstalled = snap.helper.installed
+        helperRunning = snap.helper.running
+        helperVersion = snap.helper.version
+        helperReassertCount = snap.helper.reassertCount
+        persistedLidSleepDisabled = snap.helper.persistedLidSleepDisabled
+        lidSleepDisabled = snap.lidSleepDisabled
+        powerSource = snap.powerSource
+    }
+
+    private func publishPowerState(_ snap: PowerStateSnapshot) {
+        powerRefreshGeneration &+= 1
+        syncLocalPowerPreferences()
+        applyPowerState(snap)
+    }
+
+    func refreshPowerState() {
+        syncLocalPowerPreferences()
+        powerRefreshGeneration &+= 1
+        let generation = powerRefreshGeneration
+        Task { @MainActor [weak self] in
+            let snap = await Task.detached(priority: .userInitiated) {
+                Self.loadPowerStateSnapshot()
+            }.value
+            guard let self, self.powerRefreshGeneration == generation else { return }
+            self.applyPowerState(snap)
+        }
+    }
+
     func refresh() {
+        refresh(syncPower: false)
+    }
+
+    private func refresh(syncPower: Bool) {
         displays = DisplayManager.displays()
         builtinState = DisplayManager.builtinState
         headlessActive = HeadlessMode.isActive
+        headlessRecoverable = HeadlessMode.hasRecoverableTicket
         headlessSummary = HeadlessMode.statusSummary
         autoOn = AutoController.shared.enabled
         loginOn = LoginAgent.isInstalled
-        refreshPowerState()
+        if syncPower {
+            publishPowerState(Self.loadPowerStateSnapshot())
+        } else {
+            refreshPowerState()
+        }
         let previousAuto = lastAuto
         lastAuto = AutoController.shared.lastMessage
         textSizeGlobal = TextSize.currentGlobal()
@@ -248,9 +296,15 @@ final class Model: ObservableObject {
         }
         return parts.joined(separator: " · ")
     }
+    var headlessNeedsExit: Bool {
+        headlessActive || headlessRecoverable
+    }
     var statusLine: String {
         if headlessActive {
             return "全黑无头模式 · 合盖不休眠\(lidSleepDisabled ? "开" : "关")"
+        }
+        if headlessRecoverable {
+            return "无头模式待恢复 · 合盖不休眠\(lidSleepDisabled ? "开" : "关")"
         }
         let b: String
         switch builtinState { case .enabled: b = "内建屏开启"; case .disabled: b = "内建屏逻辑停用"; case .mirrored: b = "内建屏镜像中"; case .unknown: b = "内建屏状态未知" }
@@ -267,18 +321,29 @@ final class Model: ObservableObject {
     }
     func applyScale(_ o: ScaleOption) {
         guard let id = selected else { return }
-        act("已切换到\(o.label)") { try DisplayManager.setScale(display: id, width: o.width, height: o.height, hiDPI: o.hiDPI) }
+        let width = o.width
+        let height = o.height
+        let hiDPI = o.hiDPI
+        let label = o.label
+        act(tag: "scale", pending: "正在切换到\(label)…", ok: "已切换到\(label)") {
+            try DisplayManager.setScale(display: id, width: width, height: height, hiDPI: hiDPI)
+        }
     }
     func installHiDPI() {
         guard let id = selected else { return }
         let name = selectedName
-        act("已写入 HiDPI 设置：\(HiDPIOverride.filePath(id))。请重新插拔显示器或注销/重启后生效") {
-            try HiDPIOverride.install(id, name: name, via: .appleScript)
+        let path = HiDPIOverride.filePath(id)
+        let pending = helperRunning ? "正在写入 HiDPI 覆盖文件…" : "请在弹窗中授权以写入 HiDPI 覆盖文件…"
+        act(tag: "hidpi", pending: pending, ok: "已写入 HiDPI 设置：\(path)。请重新插拔显示器或注销/重启后生效") {
+            try HiDPIOverride.install(id, name: name, via: .osascript)
         }
     }
     func removeHiDPI() {
         guard let id = selected else { return }
-        act("已移除 HiDPI 设置。请重新插拔显示器或注销/重启后生效") { try HiDPIOverride.remove(id, via: .appleScript) }
+        let pending = helperRunning ? "正在移除 HiDPI 覆盖文件…" : "请在弹窗中授权以移除 HiDPI 覆盖文件…"
+        act(tag: "hidpi", pending: pending, ok: "已移除 HiDPI 设置。请重新插拔显示器或注销/重启后生效") {
+            try HiDPIOverride.remove(id, via: .osascript)
+        }
     }
     var currentGroup: ResolutionGroup? {
         guard let c = current else { return nil }
@@ -286,7 +351,11 @@ final class Model: ObservableObject {
     }
     func apply(_ mode: ModeInfo) {
         guard let id = selected else { return }
-        act("已切换到 \(mode.label)") { try DisplayManager.setMode(display: id, modeID: mode.id) }
+        let modeID = mode.id
+        let label = mode.label
+        act(tag: "mode", pending: "正在切换到 \(label)…", ok: "已切换到 \(label)") {
+            try DisplayManager.setMode(display: id, modeID: modeID)
+        }
     }
     func setAuto(_ on: Bool) { AutoController.shared.enabled = on; autoOn = on; message = on ? "已开启登录/接屏自动模式；\(AutomaticDisplayPolicy.status)" : "本次临时恢复内屏；下次启动自动开启" }
     func setLogin(_ on: Bool) {
@@ -321,54 +390,57 @@ final class Model: ObservableObject {
         message = "已恢复软件调整"
     }
     var canUseExternalOnly: Bool {
-        !trialPending && !headlessActive && DisplayManager.privateDisableAvailable && DisplayTrial.automaticAllowed
+        busyAction == nil && !trialPending && !headlessNeedsExit && DisplayManager.privateDisableAvailable && DisplayTrial.automaticAllowed
     }
     var canToggleHeadless: Bool {
-        busyAction == nil && !trialPending && VirtualDisplay.isAvailable && DisplayManager.privateDisableAvailable
+        if headlessNeedsExit {
+            return busyAction == nil && !trialPending
+        }
+        return busyAction == nil && !trialPending && VirtualDisplay.isAvailable && DisplayManager.privateDisableAvailable
     }
     func toggleHeadless() {
-        if headlessActive { exitHeadless() } else { enterHeadless() }
+        if HeadlessMode.isActive || HeadlessMode.hasRecoverableTicket || headlessNeedsExit {
+            exitHeadless()
+        } else {
+            enterHeadless()
+        }
     }
     func enterHeadless() {
         guard busyAction == nil else { return }
         busyAction = "headless"
         message = "正在创建原生分辨率虚拟屏并关闭实体屏幕…"
-        Task.detached(priority: .userInitiated) {
-            do {
-                let t = try HeadlessMode.enter()
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.message = "已开启全黑无头模式（\(t.spec.label)）；退出或重启自动恢复"
-                    self.refresh()
+        Task { @MainActor [weak self] in
+            let resultMessage = await Task.detached(priority: .userInitiated) { () -> String in
+                do {
+                    let t = try HeadlessMode.enter()
+                    return "已开启全黑无头模式（\(t.spec.label)）；退出或重启自动恢复"
+                } catch {
+                    return "开启无头模式失败：\(error)"
                 }
-            } catch {
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.message = "开启无头模式失败：\(error)"
-                    self.refresh()
-                }
-            }
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.message = resultMessage
+            self.refresh()
         }
     }
     func exitHeadless() {
         guard busyAction == nil else { return }
         busyAction = "headless"
         message = "正在恢复物理屏幕并关闭虚拟屏…"
-        Task.detached(priority: .userInitiated) {
-            do {
-                try HeadlessMode.exit()
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.message = "已退出无头模式，物理屏幕已恢复"
-                    self.refresh()
+        Task { @MainActor [weak self] in
+            let resultMessage = await Task.detached(priority: .userInitiated) { () -> String in
+                do {
+                    try HeadlessMode.exit()
+                    return "已退出无头模式，物理屏幕已恢复"
+                } catch {
+                    return "退出无头模式失败：\(error)"
                 }
-            } catch {
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.message = "退出无头模式失败：\(error)"
-                    self.refresh()
-                }
-            }
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.message = resultMessage
+            self.refresh()
         }
     }
     func setLidSleepDisabled(_ disabled: Bool) {
@@ -378,28 +450,29 @@ final class Model: ObservableObject {
         message = alreadyPasswordless
             ? (disabled ? "正在永久开启合盖不休眠…" : "正在恢复正常合盖休眠…")
             : "首次需授权一次以安装免密后台服务（后续免密且重启保留）…"
-        Task.detached(priority: .userInitiated) {
-            do {
-                try PowerManager.setLidSleepDisabled(disabled, via: .osascript)
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.refreshPowerState()
-                    if disabled {
-                        self.message = self.helperRunning
-                            ? "已永久开启合盖不休眠（重启保留 · 后续免密切换）；装包前记得关闭"
-                            : "已开启合盖不休眠 (SleepDisabled = 1)；装包前记得关闭"
-                    } else {
-                        self.message = self.helperRunning
-                            ? "已关闭合盖不休眠（已同步持久化，重启仍保持关闭）"
-                            : "已恢复正常合盖休眠 (SleepDisabled = 0)"
-                    }
+        Task { @MainActor [weak self] in
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (error: String?, snap: PowerStateSnapshot) in
+                var errMsg: String?
+                do {
+                    try PowerManager.setLidSleepDisabled(disabled, via: .osascript)
+                } catch {
+                    errMsg = "\(error)"
                 }
-            } catch {
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.message = "\(error)"
-                    self.refreshPowerState()
-                }
+                return (errMsg, Self.loadPowerStateSnapshot())
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.publishPowerState(outcome.snap)
+            if let errMsg = outcome.error {
+                self.message = errMsg
+            } else if disabled {
+                self.message = self.helperRunning
+                    ? "已永久开启合盖不休眠（重启保留 · 后续免密切换）；装包前记得关闭"
+                    : "已开启合盖不休眠 (SleepDisabled = 1)；装包前记得关闭"
+            } else {
+                self.message = self.helperRunning
+                    ? "已关闭合盖不休眠（已同步持久化，重启仍保持关闭）"
+                    : "已恢复正常合盖休眠 (SleepDisabled = 0)"
             }
         }
     }
@@ -407,23 +480,26 @@ final class Model: ObservableObject {
         guard busyAction == nil else { return }
         busyAction = "helper"
         message = "请在弹窗中授权一次以安装管理员后台服务（之后永久免密且重启自动保持合盖不休眠）…"
-        Task.detached(priority: .userInitiated) {
-            do {
-                try PrivilegedHelper.install(initialLidSleepDisabled: nil, via: .osascript)
-                PowerManager.postChanged()
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.refreshPowerState()
-                    self.message = self.lidSleepDisabled
-                        ? "管理员后台服务已就绪：后续切换免密，且当前「合盖不休眠」已设为永久保留"
-                        : "管理员后台服务已就绪：后续切换合盖不休眠与 HiDPI 无需再输入密码"
+        Task { @MainActor [weak self] in
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (error: String?, snap: PowerStateSnapshot) in
+                var errMsg: String?
+                do {
+                    try PrivilegedHelper.install(initialLidSleepDisabled: nil, via: .osascript)
+                    PowerManager.postChanged()
+                } catch {
+                    errMsg = "\(error)"
                 }
-            } catch {
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.message = "\(error)"
-                    self.refreshPowerState()
-                }
+                return (errMsg, Self.loadPowerStateSnapshot())
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.publishPowerState(outcome.snap)
+            if let errMsg = outcome.error {
+                self.message = errMsg
+            } else {
+                self.message = self.lidSleepDisabled
+                    ? "管理员后台服务已就绪：后续切换免密，且当前「合盖不休眠」已设为永久保留"
+                    : "管理员后台服务已就绪：后续切换合盖不休眠与 HiDPI 无需再输入密码"
             }
         }
     }
@@ -431,21 +507,24 @@ final class Model: ObservableObject {
         guard busyAction == nil else { return }
         busyAction = "helper"
         message = "正在卸载管理员后台服务…"
-        Task.detached(priority: .userInitiated) {
-            do {
-                try PrivilegedHelper.uninstall(via: .osascript)
-                PowerManager.postChanged()
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.refreshPowerState()
-                    self.message = "已卸载管理员后台服务；合盖不休眠将不再在重启后自动恢复"
+        Task { @MainActor [weak self] in
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (error: String?, snap: PowerStateSnapshot) in
+                var errMsg: String?
+                do {
+                    try PrivilegedHelper.uninstall(via: .osascript)
+                    PowerManager.postChanged()
+                } catch {
+                    errMsg = "\(error)"
                 }
-            } catch {
-                await MainActor.run {
-                    self.busyAction = nil
-                    self.message = "\(error)"
-                    self.refreshPowerState()
-                }
+                return (errMsg, Self.loadPowerStateSnapshot())
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.publishPowerState(outcome.snap)
+            if let errMsg = outcome.error {
+                self.message = errMsg
+            } else {
+                self.message = "已卸载管理员后台服务；合盖不休眠将不再在重启后自动恢复"
             }
         }
     }
@@ -471,7 +550,7 @@ final class Model: ObservableObject {
     }
     func handleHeadlessHotKeyTriggered() {
         guard busyAction == nil, !trialPending else { return }
-        let enterTarget = !HeadlessMode.isActive
+        let enterTarget = !(HeadlessMode.isActive || HeadlessMode.hasRecoverableTicket)
         HeadlessConfirmWindowController.shared.present(
             targetEnterHeadless: enterTarget,
             seconds: Store.headlessHotKeyCountdown,
@@ -485,30 +564,112 @@ final class Model: ObservableObject {
         )
     }
     func useExternalOnly() {
+        guard busyAction == nil else { return }
+        busyAction = "externalOnly"
         AutoController.shared.enabled = true
-        do {
-            _ = try DisplayTrial.begin(automatic: true)
-            try DisplayTrial.confirmAutomatically()
-            message = "已切换为仅外屏，自动模式持续开启"
-        } catch { message = "等待显示器就绪后自动切换：\(error)" }
-        refresh()
+        autoOn = true
+        message = "正在切换为仅外屏…"
+        Task { @MainActor [weak self] in
+            let resultMessage = await Task.detached(priority: .userInitiated) { () -> String in
+                do {
+                    _ = try DisplayTrial.begin(automatic: true)
+                    try DisplayTrial.confirmAutomatically()
+                    return "已切换为仅外屏，自动模式持续开启"
+                } catch {
+                    return "等待显示器就绪后自动切换：\(error)"
+                }
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.message = resultMessage
+            self.syncTrialTimerIfNeeded()
+            self.refresh()
+        }
     }
     func confirmDisable() {
-        do { try DisplayTrial.confirm(); message = DisplayTrial.lastDetail }
-        catch { try? DisplayTrial.revert(); message = "未保留：\(error)" }
-        trialPending = DisplayTrial.isPending; refresh()
+        guard busyAction == nil else { return }
+        busyAction = "confirm"
+        message = "正在确认保留仅外屏…"
+        Task { @MainActor [weak self] in
+            let resultMessage = await Task.detached(priority: .userInitiated) { () -> String in
+                do {
+                    try DisplayTrial.confirm()
+                    return DisplayTrial.lastDetail
+                } catch {
+                    try? DisplayTrial.revert()
+                    return "未保留：\(error)"
+                }
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.message = resultMessage
+            self.syncTrialTimerIfNeeded()
+            self.refresh()
+        }
     }
     func recoverDisplay() {
+        guard busyAction == nil else { return }
+        busyAction = "recover"
+        let wasHeadless = HeadlessMode.hasRecoverableTicket || headlessNeedsExit
         AutoController.shared.enabled = false // manual recovery must not immediately close it again
-        do {
-            try DisplayManager.restoreBuiltin()
-            message = "内屏已临时恢复；重新启动应用或登录后自动仅外屏"
-        } catch { message = "恢复失败：\(error)" }
-        trialPending = DisplayTrial.isPending; refresh()
+        autoOn = false
+        message = wasHeadless ? "正在恢复物理屏幕并关闭虚拟屏…" : "正在恢复内建屏幕…"
+        Task { @MainActor [weak self] in
+            let resultMessage = await Task.detached(priority: .userInitiated) { () -> String in
+                do {
+                    try DisplayManager.restoreBuiltin()
+                    return wasHeadless
+                        ? "已退出无头模式，物理屏幕已恢复"
+                        : "内屏已临时恢复；重新启动应用或登录后自动仅外屏"
+                } catch {
+                    return "恢复失败：\(error)"
+                }
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.message = resultMessage
+            self.syncTrialTimerIfNeeded()
+            self.refresh()
+        }
     }
-    func act(_ ok: String, _ f: () throws -> Void) {
-        do { try f(); message = ok } catch { message = "错误：\(error)" }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refresh() }
+    func restartApp() {
+        guard !isRestarting else { return }
+        isRestarting = true
+        message = "正在重新启动 DisplayFocus…"
+        let bundlePath = Bundle.main.bundlePath.hasSuffix(".app") ? Bundle.main.bundlePath : LoginAgent.appPath
+        Task { @MainActor in
+            await Task.detached(priority: .userInitiated) {
+                if !LoginAgent.isManagedByLaunchd {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                    proc.arguments = ["-c", "sleep 0.6; /usr/bin/open -n \"$1\"", "_", bundlePath]
+                    proc.standardInput = FileHandle.nullDevice
+                    proc.standardOutput = FileHandle.nullDevice
+                    proc.standardError = FileHandle.nullDevice
+                    try? proc.run()
+                }
+            }.value
+            NSApp.terminate(nil)
+        }
+    }
+    private func act(tag: String, pending: String, ok: String, _ f: @escaping @Sendable () throws -> Void) {
+        guard busyAction == nil else { return }
+        busyAction = tag
+        message = pending
+        Task { @MainActor [weak self] in
+            let resultMessage = await Task.detached(priority: .userInitiated) { () -> String in
+                do {
+                    try f()
+                    return ok
+                } catch {
+                    return "错误：\(error)"
+                }
+            }.value
+            guard let self else { return }
+            self.busyAction = nil
+            self.message = resultMessage
+            self.refresh()
+        }
     }
 }
 

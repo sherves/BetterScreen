@@ -62,6 +62,29 @@ public enum DisplaySafety {
         return false
     }
 
+    static func executablePath(pid: Int32) -> String? {
+        guard pid > 1 else { return nil }
+        var buf = [CChar](repeating: 0, count: 4096) // PROC_PIDPATHINFO_MAXSIZE (4 * MAXPATHLEN)
+        let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+        guard len > 0 else { return nil }
+        buf[buf.count - 1] = 0
+        return String(cString: buf)
+    }
+
+    /// Verify PID is alive AND its executable is a DisplayFocus helper/CLI binary, preventing PID-reuse hazards.
+    static func isManagedHelperProcess(_ pid: Int32) -> Bool {
+        guard pid > 1, kill(pid, 0) == 0, let path = executablePath(pid: pid) else { return false }
+        if path.hasSuffix("/DisplayFocusRecovery") || path.hasSuffix("/displayfocus") {
+            return true
+        }
+        #if DISPLAYFOCUS_FIXTURES
+        if path.hasSuffix("/display-safety-checks") {
+            return true
+        }
+        #endif
+        return false
+    }
+
     public static func allIDs() -> [UInt32] {
         var ids = [UInt32](repeating: 0, count: 64), count: UInt32 = 0
         if let fn = listFn, fn(64, &ids, &count) == .success { return Array(ids.prefix(Int(count))) }
@@ -261,15 +284,32 @@ public enum DisplayTrial {
         guard let t = try? read() else { return false }
         return t.boot == bootIdentity && ["armed", "monitoring"].contains(t.state)
     }
+    static func isRecoverableTicket(
+        _ t: Ticket,
+        boot: String = bootIdentity,
+        headlessRecoverable: Bool = HeadlessMode.hasRecoverableTicket,
+        records: () -> [DisplayRecord] = DisplaySafety.records
+    ) -> Bool {
+        guard t.boot == boot else { return false }
+        if ["armed", "monitoring", "recoveryFailed"].contains(t.state) { return true }
+        if t.state == "handedOff", !headlessRecoverable {
+            return !records().contains { $0.builtin && $0.active }
+        }
+        return false
+    }
     static var hasRecoverableTicket: Bool {
         guard let t = try? read() else { return false }
-        return t.boot == bootIdentity && ["armed", "monitoring", "recoveryFailed"].contains(t.state)
+        return isRecoverableTicket(t)
+    }
+    static var isOrphanedHandoff: Bool {
+        guard let t = try? read(), t.boot == bootIdentity, t.state == "handedOff" else { return false }
+        return !HeadlessMode.hasRecoverableTicket
     }
     static var guardianAlive: Bool {
         guard let t = try? read(), t.boot == bootIdentity,
               let text = try? String(contentsOf: folder.appendingPathComponent(t.token + ".ready"), encoding: .utf8),
               let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else { return false }
-        return kill(pid, 0) == 0
+        return DisplaySafety.isManagedHelperProcess(pid)
     }
     public static var lastDetail: String { (try? read())?.detail ?? "" }
     static var recoveryBuiltinRecord: DisplayRecord? {
@@ -424,20 +464,27 @@ public enum DisplayTrial {
         return String(cString: value)
     }()
     /// 进入无头模式时安全解除当前「自动仅外屏」的失联监控，避免停用外接屏时误触发恢复内屏
-    static func handoffToHeadless() {
+    @discardableResult
+    static func handoffToHeadless() -> Bool {
+        var handedOff = false
         try? locked {
             guard var t = try? read(), t.boot == bootIdentity,
                   ["armed", "monitoring"].contains(t.state) else { return }
             t.state = "handedOff"
             t.detail = "已移交无头模式管理"
             try write(t)
+            handedOff = true
         }
+        return handedOff
     }
     public static func revert(token: String? = nil) throws {
         try locked {
             guard var t = try? read(), t.boot == bootIdentity, token == nil || t.token == token else { return }
-            guard t.state == "armed" || t.state == "monitoring" || (token == nil && (t.state == "confirmed" || t.state == "recoveryFailed")) else { return }
-            let monitoring = t.state == "monitoring" || t.state == "recoveryFailed"
+            let canRecoverHandoff = token == nil && t.state == "handedOff" && !HeadlessMode.hasRecoverableTicket
+            guard t.state == "armed" || t.state == "monitoring" ||
+                  (token == nil && (t.state == "confirmed" || t.state == "recoveryFailed")) ||
+                  canRecoverHandoff else { return }
+            let monitoring = t.state == "monitoring" || t.state == "recoveryFailed" || t.state == "handedOff"
             if t.automatic == true && !monitoring {
                 AutomaticDisplayPolicy.pause("自动关闭暂未完成")
             }

@@ -21,6 +21,7 @@ public final class AutoController {
     private var actionsInWindow: [TimeInterval] = []
     private var lastEmergencyRecovery: TimeInterval = -100
     private var lastNotifiedFingerprint = ""
+    private var isMutating = false
     private init() {}
     public var enabled: Bool {
         get { Store.autoEnabled }
@@ -53,7 +54,8 @@ public final class AutoController {
         var token: Int32 = NOTIFY_TOKEN_INVALID
         if notify_register_dispatch("com.apple.system.powermanagement.clamshellstate", &token, DispatchQueue.main, { _ in
             Task { @MainActor in
-                AutoController.shared.schedule(delay: 0.5)
+                let needsQuickRecovery = DisplayTrial.hasRecoverableTicket || HeadlessMode.hasRecoverableTicket
+                AutoController.shared.schedule(delay: needsQuickRecovery ? 0.5 : 1.5)
             }
         }) == NOTIFY_STATUS_OK {
             clamshellNotifyToken = token
@@ -103,30 +105,92 @@ public final class AutoController {
         lastEmergencyRecovery = now
         return true
     }
+    private func postChangedIfNeeded(records: [DisplayRecord], lidClosed: Bool) {
+        let stateSig = records.sorted { $0.id < $1.id }.map {
+            "\($0.id):\($0.active):\($0.online):\($0.mirror):\($0.width)x\($0.height):\($0.hz)"
+        }.joined(separator: ",")
+        let headlessState = HeadlessMode.currentBootTicket?.state ?? "none"
+        let fp = "\(stateSig)|\(lidClosed)|\(headlessState)|\(DisplayTrial.isPending)|\(lastMessage)"
+        if fp != lastNotifiedFingerprint {
+            lastNotifiedFingerprint = fp
+            NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+        }
+    }
+    private func runMutation(
+        inProgressMessage: String? = nil,
+        recordEmergencyCooldownOnFailure: Bool = false,
+        work: @escaping @Sendable () -> (message: String, failed: Bool)
+    ) {
+        guard !isMutating else { return }
+        isMutating = true
+        if let msg = inProgressMessage {
+            lastMessage = msg
+        }
+        Task.detached(priority: .userInitiated) {
+            let outcome = work()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isMutating = false
+                if recordEmergencyCooldownOnFailure && outcome.failed {
+                    self.lastEmergencyRecovery = ProcessInfo.processInfo.systemUptime
+                }
+                self.lastMessage = outcome.message
+                self.postChangedIfNeeded(
+                    records: DisplaySafety.records(),
+                    lidClosed: DisplaySafety.isLidClosed
+                )
+            }
+        }
+    }
     public func evaluate() {
+        if isMutating {
+            setPollInterval(2.0)
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let records = DisplaySafety.records()
         HeadlessMode.captureNativeSpecIfAvailable(records: records)
         let usableExternal = records.contains { !$0.builtin && !$0.isVirtual && $0.usable && $0.mirror == 0 }
         let panelActive = records.contains { $0.builtin && $0.active }
-        let panelOff = records.contains { $0.builtin && !$0.active } || (!panelActive && DisplayTrial.hasRecoverableTicket)
+        let panelOff = records.contains { $0.builtin && !$0.active } ||
+            (!panelActive && (DisplayTrial.hasRecoverableTicket || HeadlessMode.hasRecoverableTicket))
         let lidClosed = DisplaySafety.isLidClosed
         var needsFastPoll = !reconfigCallbackAvailable
         defer {
             setPollInterval(needsFastPoll ? 2.0 : 30.0)
-            let stateSig = records.sorted { $0.id < $1.id }.map {
-                "\($0.id):\($0.active):\($0.online):\($0.mirror):\($0.width)x\($0.height):\($0.hz)"
-            }.joined(separator: ",")
-            let fp = "\(stateSig)|\(lidClosed)|\(HeadlessMode.isActive)|\(DisplayTrial.isPending)|\(lastMessage)"
-            if fp != lastNotifiedFingerprint {
-                lastNotifiedFingerprint = fp
-                NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+            postChangedIfNeeded(records: records, lidClosed: lidClosed)
+        }
+        let headlessTicket = HeadlessMode.currentBootTicket
+        if headlessTicket?.state == "recoveryFailed" || HeadlessMode.isStaleStartingOrExiting {
+            needsFastPoll = true
+            _ = stability.observe(nil, now: now)
+            if allowEmergencyRecovery(now: now) {
+                runMutation(
+                    inProgressMessage: "无头模式状态异常，正在尝试恢复物理屏幕…",
+                    recordEmergencyCooldownOnFailure: true
+                ) {
+                    do {
+                        try HeadlessMode.exit()
+                        return ("无头模式异常状态已自动恢复物理屏幕", false)
+                    } catch {
+                        return ("无头模式恢复暂未完成，稍后重试：\(error)", true)
+                    }
+                }
+            } else if lastMessage.isEmpty || !lastMessage.contains("恢复") {
+                lastMessage = "无头模式恢复暂未完成，稍后重试"
             }
+            return
         }
         if HeadlessMode.isStarting {
             needsFastPoll = true
             _ = stability.observe(nil, now: now)
             lastMessage = "正在切换至全黑无头模式…"
+            return
+        }
+        if headlessTicket?.state == "exiting" {
+            needsFastPoll = true
+            _ = stability.observe(nil, now: now)
+            lastMessage = "正在退出无头模式…"
             return
         }
         if HeadlessMode.isActive {
@@ -137,11 +201,16 @@ public final class AutoController {
                 return
             }
             if allowEmergencyRecovery(now: now) {
-                do {
-                    try HeadlessMode.exit()
-                    lastMessage = "无头虚拟屏进程已退出，已自动恢复物理屏幕"
-                } catch {
-                    lastMessage = "无头模式恢复暂未完成，稍后重试：\(error)"
+                runMutation(
+                    inProgressMessage: "无头虚拟屏进程已退出，正在恢复物理屏幕…",
+                    recordEmergencyCooldownOnFailure: true
+                ) {
+                    do {
+                        try HeadlessMode.exit()
+                        return ("无头虚拟屏进程已退出，已自动恢复物理屏幕", false)
+                    } catch {
+                        return ("无头模式恢复暂未完成，稍后重试：\(error)", true)
+                    }
                 }
             }
             return
@@ -152,23 +221,40 @@ public final class AutoController {
             return
         }
         // Safety recovery paths must never be delayed by a disable-retry cooldown.
-        if panelOff && DisplayTrial.hasManagedTicket && !DisplayTrial.guardianAlive {
+        if panelOff && ((DisplayTrial.hasManagedTicket && !DisplayTrial.guardianAlive) || DisplayTrial.isOrphanedHandoff) {
             needsFastPoll = true
-            AutomaticDisplayPolicy.pause("连接监控已退出，恢复内屏后自动重试")
-            do { try DisplayManager.restoreBuiltin(); lastMessage = "已恢复内屏，稍后自动重新连接" }
-            catch { lastMessage = "监控退出，恢复内屏未确认：\(error)" }
+            _ = stability.observe(nil, now: now)
+            if allowEmergencyRecovery(now: now) {
+                AutomaticDisplayPolicy.pause("连接监控已退出，恢复内屏后自动重试")
+                runMutation(
+                    inProgressMessage: "连接监控已退出，正在恢复内屏…",
+                    recordEmergencyCooldownOnFailure: true
+                ) {
+                    do {
+                        try DisplayManager.restoreBuiltin()
+                        return ("已恢复内屏，稍后自动重新连接", false)
+                    } catch {
+                        return ("监控退出，恢复内屏未确认：\(error)", true)
+                    }
+                }
+            }
             return
         }
         if !usableExternal && panelOff && !DisplayTrial.transactionPending {
             needsFastPoll = true
             _ = stability.observe(nil, now: now)
             if allowEmergencyRecovery(now: now) {
-                do {
-                    try DisplayManager.restoreBuiltin()
-                    lastMessage = "外屏不可用，已恢复内屏；重新接入稳定后再自动关闭"
-                } catch {
-                    AutomaticDisplayPolicy.pause("恢复内屏未通过：\(error)")
-                    lastMessage = "恢复内屏暂未完成，稍后自动重试：\(error)"
+                runMutation(
+                    inProgressMessage: "外屏不可用，正在恢复内屏…",
+                    recordEmergencyCooldownOnFailure: true
+                ) {
+                    do {
+                        try DisplayManager.restoreBuiltin()
+                        return ("外屏不可用，已恢复内屏；重新接入稳定后再自动关闭", false)
+                    } catch {
+                        AutomaticDisplayPolicy.pause("恢复内屏未通过：\(error)")
+                        return ("恢复内屏暂未完成，稍后自动重试：\(error)", true)
+                    }
                 }
             }
             return
@@ -202,16 +288,18 @@ public final class AutoController {
             return
         }
         guard allowAction() else { return }
-        do {
-            _ = try DisplayTrial.begin(automatic: true)
-            try DisplayTrial.confirmAutomatically()
-            lastMessage = "已自动仅外屏，保持原分辨率与刷新率"
-        } catch {
-            needsFastPoll = true
-            AutomaticDisplayPolicy.pause("自动关闭失败：\(error)")
-            try? DisplayTrial.revert()
-            lastMessage = "自动关闭暂未完成，恢复后稍后自动重试：\(error)"
-        }
+        needsFastPoll = true
         _ = stability.observe(nil, now: now)
+        runMutation(inProgressMessage: "正在切换为自动仅外屏…") {
+            do {
+                _ = try DisplayTrial.begin(automatic: true)
+                try DisplayTrial.confirmAutomatically()
+                return ("已自动仅外屏，保持原分辨率与刷新率", false)
+            } catch {
+                AutomaticDisplayPolicy.pause("自动关闭失败：\(error)")
+                try? DisplayTrial.revert()
+                return ("自动关闭暂未完成，恢复后稍后自动重试：\(error)", true)
+            }
+        }
     }
 }

@@ -13,10 +13,14 @@ public struct HeadlessTicket: Codable, Equatable {
     public let spec: VirtualDisplaySpec
     public let disabledPhysicals: [DisplayRecord]
     public let beforeRecords: [DisplayRecord]
+    public var createdAt: TimeInterval?
+    public var updatedAt: TimeInterval?
 
     public init(token: String, boot: String, state: String, detail: String,
                 hostPID: Int32? = nil, virtualDisplayID: UInt32? = nil, virtualIdentity: String? = nil,
-                spec: VirtualDisplaySpec, disabledPhysicals: [DisplayRecord], beforeRecords: [DisplayRecord]) {
+                spec: VirtualDisplaySpec, disabledPhysicals: [DisplayRecord], beforeRecords: [DisplayRecord],
+                createdAt: TimeInterval? = Date().timeIntervalSince1970,
+                updatedAt: TimeInterval? = nil) {
         self.token = token
         self.boot = boot
         self.state = state
@@ -27,6 +31,8 @@ public struct HeadlessTicket: Codable, Equatable {
         self.spec = spec
         self.disabledPhysicals = disabledPhysicals
         self.beforeRecords = beforeRecords
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
     }
 }
 
@@ -95,6 +101,31 @@ public enum HeadlessMode {
         currentBootTicket?.state == "starting"
     }
 
+    static func ticketAge(_ t: HeadlessTicket, now: TimeInterval = Date().timeIntervalSince1970) -> TimeInterval {
+        if let ts = t.updatedAt ?? t.createdAt {
+            return max(0, now - ts)
+        }
+        if let mtime = (try? FileManager.default.attributesOfItem(atPath: ticketURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970 {
+            return max(0, now - mtime)
+        }
+        return .infinity
+    }
+
+    static func isTicketStaleStartingOrExiting(
+        _ t: HeadlessTicket,
+        hostAlive: Bool,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> Bool {
+        guard t.state == "starting" || t.state == "exiting" else { return false }
+        let age = ticketAge(t, now: now)
+        return (!hostAlive && age > 15) || age > 30
+    }
+
+    public static var isStaleStartingOrExiting: Bool {
+        guard let t = currentBootTicket, t.state == "starting" || t.state == "exiting" else { return false }
+        return isTicketStaleStartingOrExiting(t, hostAlive: isHostAlive)
+    }
+
     public static var hasRecoverableTicket: Bool {
         guard let t = currentBootTicket else { return false }
         return ["starting", "active", "exiting", "recoveryFailed"].contains(t.state)
@@ -113,7 +144,7 @@ public enum HeadlessMode {
             return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
         }()
         guard let pid, pid > 1 else { return false }
-        return kill(pid, 0) == 0
+        return DisplaySafety.isManagedHelperProcess(pid)
     }
 
     public static var statusSummary: String {
@@ -125,9 +156,9 @@ public enum HeadlessMode {
             }
             return "虚拟屏已退出，待恢复"
         case "starting":
-            return "正在启动无头模式…"
+            return isStaleStartingOrExiting ? "启动异常，待恢复" : "正在启动无头模式…"
         case "exiting":
-            return "正在退出无头模式…"
+            return isStaleStartingOrExiting ? "退出未完成，待恢复" : "正在退出无头模式…"
         case "recoveryFailed":
             return "恢复未确认：\(t.detail)"
         default:
@@ -209,10 +240,8 @@ public enum HeadlessMode {
             throw SafetyError.refused("未检测到可管理的物理显示器")
         }
 
-        // 若当前处于「自动仅外屏」监控，先平滑移交，防止旧 watchdog 在停用外屏时误触发恢复内屏
-        DisplayTrial.handoffToHeadless()
-
         let token = UUID().uuidString
+        let nowTS = Date().timeIntervalSince1970
         let initial = HeadlessTicket(
             token: token,
             boot: DisplayTrial.bootIdentity,
@@ -220,7 +249,9 @@ public enum HeadlessMode {
             detail: "正在创建虚拟显示器并关闭物理屏幕",
             spec: targetSpec,
             disabledPhysicals: physicals,
-            beforeRecords: before
+            beforeRecords: before,
+            createdAt: nowTS,
+            updatedAt: nowTS
         )
         try locked { try writeTicket(initial) }
 
@@ -236,6 +267,7 @@ public enum HeadlessMode {
 
         var disabledIDs: [UInt32] = []
         var launchedPID: Int32?
+        var handedOffToHeadless = false
 
         do {
             try proc.run()
@@ -274,6 +306,9 @@ public enum HeadlessMode {
                 DisplayManager.builtinID = b.id
             }
 
+            // 虚拟屏已确认在线并设为主屏后再移交「自动仅外屏」监控，避免前置步骤失败时提前杀死旧 watchdog
+            handedOffToHeadless = DisplayTrial.handoffToHeadless()
+
             // 3. 会话级（permanent: false）停用全部物理显示器（内建 + 外接），实现全黑真无头
             //    重启 Mac 时 .forSession 配置自动失效，屏幕必然恢复
             for phys in physicals where phys.id != vdID {
@@ -299,6 +334,7 @@ public enum HeadlessMode {
                 var t = try readTicket()
                 t.state = "active"
                 t.detail = "全黑无头模式运行中（虚拟屏 \(actualMode)）；执行 headless off 或重启即可恢复"
+                t.updatedAt = Date().timeIntervalSince1970
                 try writeTicket(t)
                 return t
             }
@@ -306,17 +342,21 @@ public enum HeadlessMode {
             postChanged()
             return finalTicket
         } catch {
-            // 回滚：先恢复已经停用的物理屏，再终止虚拟屏后台进程
+            // 回滚：先恢复已经停用的物理屏（含已移交的内建屏），再终止虚拟屏后台进程
             for pid in disabledIDs.reversed() {
                 try? DisplayManager.configureEnabled(pid, true, permanent: false)
             }
-            if let host = launchedPID, host > 1 {
+            if handedOffToHeadless {
+                try? DisplayManager.enableBuiltin()
+            }
+            if let host = launchedPID, DisplaySafety.isManagedHelperProcess(host) {
                 _ = kill(host, SIGTERM)
             }
             try? locked {
                 if var t = try? readTicket(), t.token == token {
                     t.state = "failed"
                     t.detail = "开启无头模式失败：\(error)"
+                    t.updatedAt = Date().timeIntervalSince1970
                     try writeTicket(t)
                 }
             }
@@ -327,6 +367,54 @@ public enum HeadlessMode {
     }
 
     // MARK: - 退出无头模式（无需重启即可立即恢复所有物理屏幕）
+
+    private static func restorePhysicalDisplays(
+        for ticket: HeadlessTicket?,
+        virtualID: UInt32?
+    ) -> (restoreError: Error?, anyPhysicalUsable: Bool) {
+        var restoreError: Error?
+        let hasBuiltinTarget = ticket?.disabledPhysicals.contains(where: \.builtin)
+            ?? (DisplaySafety.records().contains(where: \.builtin) || DisplayManager.builtinID != nil)
+        if hasBuiltinTarget {
+            do {
+                try DisplayManager.enableBuiltin()
+            } catch {
+                restoreError = error
+            }
+        }
+
+        // 恢复曾被停用的外接物理显示器（若线缆仍在连接）
+        let externals = ticket?.disabledPhysicals.filter { !$0.builtin } ?? []
+        if !externals.isEmpty {
+            let currentRecords = DisplaySafety.records()
+            let builtinIDs = Set(currentRecords.filter(\.builtin).map(\.id))
+            for ext in externals {
+                let candidateID = DisplaySafety.displayID(forUUIDString: ext.identity) ?? ext.id
+                guard candidateID != 0, candidateID != UInt32.max,
+                      candidateID != virtualID, !builtinIDs.contains(candidateID) else { continue }
+                try? DisplayManager.configureEnabled(candidateID, true, permanent: false)
+            }
+            // 无内建屏的台式 Mac（或内建屏恢复失败时）等待外接屏完成 DP/HDMI 链路协商（最多 6 秒）
+            if !hasBuiltinTarget || restoreError != nil {
+                for _ in 0..<30 {
+                    let recs = DisplaySafety.records()
+                    if recs.contains(where: { !$0.isVirtual && $0.synthetic != true && $0.usable }) {
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            } else {
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+        }
+
+        let afterRestore = DisplaySafety.records()
+        let anyPhysicalUsable = afterRestore.contains { !$0.isVirtual && $0.synthetic != true && $0.usable }
+        if restoreError == nil && !hasBuiltinTarget && !externals.isEmpty && !anyPhysicalUsable {
+            restoreError = SafetyError.refused("6秒内未确认外接物理显示器恢复")
+        }
+        return (restoreError, anyPhysicalUsable)
+    }
 
     public static func exit() throws {
         let ticket = currentBootTicket
@@ -339,40 +427,15 @@ public enum HeadlessMode {
         }
 
         // 第一步：在虚拟屏仍然存活时，先恢复全部物理显示器，避免出现零显示器空窗
-        var restoreError: Error?
-        let hasBuiltinTarget = (ticket?.disabledPhysicals.contains(where: \.builtin) ?? true) ||
-            DisplayManager.builtinState != .enabled
-        if hasBuiltinTarget {
-            do {
-                try DisplayManager.enableBuiltin()
-            } catch {
-                restoreError = error
-            }
-        }
+        let outcome = restorePhysicalDisplays(for: ticket, virtualID: virtualID)
 
-        // 恢复曾被停用的外接物理显示器（若线缆仍在连接）
-        if let externals = ticket?.disabledPhysicals.filter({ !$0.builtin }) {
-            let currentRecords = DisplaySafety.records()
-            let builtinIDs = Set(currentRecords.filter(\.builtin).map(\.id))
-            for ext in externals {
-                let candidateID = DisplaySafety.displayID(forUUIDString: ext.identity) ?? ext.id
-                guard candidateID != 0, candidateID != UInt32.max,
-                      candidateID != virtualID, !builtinIDs.contains(candidateID) else { continue }
-                try? DisplayManager.configureEnabled(candidateID, true, permanent: false)
-            }
-            if !externals.isEmpty {
-                Thread.sleep(forTimeInterval: 0.4)
-            }
-        }
-
-        // 若内屏恢复失败且当前也没有其他可用物理外屏，则拒绝销毁虚拟屏，防止失联
-        let afterRestore = DisplaySafety.records()
-        let anyPhysicalUsable = afterRestore.contains { !$0.isVirtual && $0.synthetic != true && $0.usable }
-        if let err = restoreError, !anyPhysicalUsable && !DisplaySafety.isLidClosed {
+        // 若恢复失败且当前也没有其他可用物理屏幕，则拒绝销毁虚拟屏，防止失联
+        if let err = outcome.restoreError, !outcome.anyPhysicalUsable && !DisplaySafety.isLidClosed {
             try? locked {
                 if var t = try? readTicket(), t.boot == DisplayTrial.bootIdentity {
                     t.state = "recoveryFailed"
                     t.detail = "退出无头模式时未能确认物理屏幕恢复：\(err)"
+                    t.updatedAt = Date().timeIntervalSince1970
                     try writeTicket(t)
                 }
             }
@@ -386,16 +449,17 @@ public enum HeadlessMode {
                 if var cur = try? readTicket(), cur.token == t.token {
                     cur.state = "exiting"
                     cur.detail = "正在关闭虚拟显示器"
+                    cur.updatedAt = Date().timeIntervalSince1970
                     try writeTicket(cur)
                 }
             }
-            if let pid = hostPID, pid > 1, kill(pid, 0) == 0 {
+            if let pid = hostPID, DisplaySafety.isManagedHelperProcess(pid) {
                 _ = kill(pid, SIGTERM)
                 for _ in 0..<30 {
-                    if kill(pid, 0) != 0 { break }
+                    if !DisplaySafety.isManagedHelperProcess(pid) { break }
                     Thread.sleep(forTimeInterval: 0.1)
                 }
-                if kill(pid, 0) == 0 {
+                if DisplaySafety.isManagedHelperProcess(pid) {
                     _ = kill(pid, SIGKILL)
                     Thread.sleep(forTimeInterval: 0.2)
                 }
@@ -405,6 +469,7 @@ public enum HeadlessMode {
                 if var cur = try? readTicket(), cur.token == t.token {
                     cur.state = "stopped"
                     cur.detail = "已退出无头模式，物理屏幕已恢复"
+                    cur.updatedAt = Date().timeIntervalSince1970
                     try writeTicket(cur)
                 }
             }
@@ -450,6 +515,7 @@ public enum HeadlessMode {
             t.hostPID = pid
             t.virtualDisplayID = vdID
             t.virtualIdentity = vdIdentity
+            t.updatedAt = Date().timeIntervalSince1970
             try writeTicket(t)
         }
 
@@ -467,6 +533,31 @@ public enum HeadlessMode {
                       ["starting", "active"].contains(t.state) else {
                     break
                 }
+            }
+            // 若在纯 CLI 场景下收到 SIGTERM/SIGINT 且票据仍处于 active（而非 HeadlessMode.exit 设置的 exiting），
+            // 必须在释放 virtualDisplay 之前先恢复物理屏幕，避免留下全黑失联状态。
+            if let cur = try? locked({ try readTicket() }),
+               cur.boot == DisplayTrial.bootIdentity,
+               cur.token == token,
+               cur.state == "active" {
+                let outcome = restorePhysicalDisplays(for: cur, virtualID: vdID)
+                try? locked {
+                    if var latest = try? readTicket(),
+                       latest.boot == DisplayTrial.bootIdentity,
+                       latest.token == token,
+                       latest.state == "active" {
+                        if let err = outcome.restoreError, !outcome.anyPhysicalUsable && !DisplaySafety.isLidClosed {
+                            latest.state = "recoveryFailed"
+                            latest.detail = "虚拟屏宿主进程退出时未能确认物理屏幕恢复：\(err)"
+                        } else {
+                            latest.state = "stopped"
+                            latest.detail = "虚拟屏宿主进程收到退出信号，已恢复物理屏幕"
+                        }
+                        latest.updatedAt = Date().timeIntervalSince1970
+                        try writeTicket(latest)
+                    }
+                }
+                postChanged()
             }
         }
     }

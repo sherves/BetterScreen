@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import notify
+import CryptoKit
 
 public struct PersistentPowerConfig: Codable, Equatable, Sendable {
     public var lidSleepDisabled: Bool
@@ -96,7 +97,7 @@ struct HelperResponse: Codable {
 /// 4. 不提供任意 shell 执行接口，仅支持合盖不休眠开关、状态同步、HiDPI 覆盖文件写入/移除与卸载。
 public enum PrivilegedHelper {
     public static let label = "com.holmes.displayfocus.helper"
-    public static let protocolVersion = "0.8.3"
+    public static let protocolVersion = "0.8.4"
     public static let defaultPowerNotifyNames = [
         "com.apple.system.powermanagement.prefschange",
         "com.apple.system.powermanagement.poweradapter",
@@ -106,6 +107,7 @@ public enum PrivilegedHelper {
     public static let defaultSocketPath = "/var/run/\(label).sock"
     public static let defaultConfigDir = "/Library/Application Support/DisplayFocus"
     public static let defaultConfigPath = "\(defaultConfigDir)/power.json"
+    public static let defaultLogPath = "/var/log/\(label).log"
 
     #if DISPLAYFOCUS_FIXTURES
     static var socketPathOverride: String?
@@ -113,6 +115,8 @@ public enum PrivilegedHelper {
     static var hidpiBaseDirOverride: String?
     static var pmsetApplyOverride: ((Bool) -> Result<Bool, Error>)?
     static var pmsetQueryOverride: (() -> Bool)?
+    static var notifyRegisterOverride: ((String) -> (token: Int32, fd: Int32)?)?
+    static var notifyCancelOverride: ((Int32) -> Void)?
     #endif
 
     public static var socketPath: String {
@@ -151,21 +155,30 @@ public enum PrivilegedHelper {
 
     // MARK: - 持久化配置读写
 
-    public static func readPersistedConfig() -> PersistentPowerConfig? {
+    private static func readPersistedConfigLocked() -> PersistentPowerConfig? {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: configPath)) else { return nil }
         return try? JSONDecoder().decode(PersistentPowerConfig.self, from: data)
     }
 
-    static func writePersistedConfig(_ config: PersistentPowerConfig) throws {
+    public static func readPersistedConfig() -> PersistentPowerConfig? {
+        daemonStateLock.lock()
+        defer { daemonStateLock.unlock() }
+        return readPersistedConfigLocked()
+    }
+
+    private static func writePersistedConfigLocked(_ config: PersistentPowerConfig) throws {
         let url = URL(fileURLWithPath: configPath)
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(config)
         try data.write(to: url, options: .atomic)
-        _ = chmod(configPath, 0o644)
-        if geteuid() == 0 {
-            _ = chown(configPath, 0, 0)
-        }
+        try verifyAndSecurePath(configPath, mode: 0o644, uid: 0, gid: 0, expectSocket: false)
+    }
+
+    static func writePersistedConfig(_ config: PersistentPowerConfig) throws {
+        daemonStateLock.lock()
+        defer { daemonStateLock.unlock() }
+        try writePersistedConfigLocked(config)
     }
 
     // MARK: - LaunchDaemon Plist 生成
@@ -280,27 +293,21 @@ public enum PrivilegedHelper {
             throw PrivilegedHelperError.binaryMissing("/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery")
         }
 
-        let tmpDir = FileManager.default.temporaryDirectory
-        let tmpPlist = tmpDir.appendingPathComponent("DisplayFocus-helper-\(UUID().uuidString).plist")
-        let tmpConfig = tmpDir.appendingPathComponent("DisplayFocus-power-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: tmpPlist)
-            try? FileManager.default.removeItem(at: tmpConfig)
-        }
-
-        try launchDaemonPlistData().write(to: tmpPlist, options: .atomic)
-
+        let srcData = try Data(contentsOf: URL(fileURLWithPath: srcBin))
+        let srcSHA256 = SHA256.hash(data: srcData).map { String(format: "%02x", $0) }.joined()
+        let plistData = try launchDaemonPlistData()
         let seedValue = initialLidSleepDisabled ?? readPersistedConfig()?.lidSleepDisabled ?? PowerManager.isLidSleepDisabled
         let seedConfig = PersistentPowerConfig(lidSleepDisabled: seedValue, updatedAt: Date().timeIntervalSince1970)
-        try JSONEncoder().encode(seedConfig).write(to: tmpConfig, options: .atomic)
+        let configData = try JSONEncoder().encode(seedConfig)
 
         let overwriteConfig = initialLidSleepDisabled != nil
         let shell = buildInstallShell(
             srcBin: srcBin,
-            tmpPlistPath: tmpPlist.path,
-            tmpConfigPath: tmpConfig.path,
+            plistData: plistData,
+            configData: configData,
             overwriteConfig: overwriteConfig,
-            initialLidSleepDisabled: initialLidSleepDisabled
+            initialLidSleepDisabled: initialLidSleepDisabled,
+            expectedSrcSHA256: srcSHA256
         )
 
         try runPrivilegedCommand(shell, via: mode)
@@ -325,32 +332,54 @@ public enum PrivilegedHelper {
 
     static func buildInstallShell(
         srcBin: String,
-        tmpPlistPath: String,
-        tmpConfigPath: String,
+        plistData: Data,
+        configData: Data,
         overwriteConfig: Bool,
-        initialLidSleepDisabled: Bool?
+        initialLidSleepDisabled: Bool?,
+        expectedSrcSHA256: String? = nil
     ) -> String {
+        let plistB64 = plistData.base64EncodedString()
+        let configB64 = configData.base64EncodedString()
         var lines = [
             "set -e",
+            "umask 022",
             "mkdir -p '/Library/PrivilegedHelperTools' \(Proc.q(defaultConfigDir)) '/Library/LaunchDaemons'",
+            "chown root:wheel \(Proc.q(defaultConfigDir))",
+            "chmod 755 \(Proc.q(defaultConfigDir))",
+            "TMP_BIN=\"/Library/PrivilegedHelperTools/.helper.tmp.$$\"",
+            "TMP_PLIST=\"/Library/LaunchDaemons/.\(label).plist.tmp.$$\"",
+            "TMP_CFG=\"\(defaultConfigDir)/.power.json.tmp.$$\"",
+            "trap 'rm -f \"$TMP_BIN\" \"$TMP_PLIST\" \"$TMP_CFG\"' EXIT",
             "/bin/launchctl bootout system/\(label) 2>/dev/null || true",
             "sleep 0.2",
-            "cp \(Proc.q(srcBin)) \(Proc.q(binaryPath))",
-            "xattr -c \(Proc.q(binaryPath)) 2>/dev/null || true",
-            "chown root:wheel \(Proc.q(binaryPath))",
-            "chmod 755 \(Proc.q(binaryPath))",
-            "cp \(Proc.q(tmpPlistPath)) \(Proc.q(plistPath))",
-            "chown root:wheel \(Proc.q(plistPath))",
-            "chmod 644 \(Proc.q(plistPath))",
+            "rm -f \"$TMP_BIN\"",
+            "cp -f \(Proc.q(srcBin)) \"$TMP_BIN\"",
+            "xattr -c \"$TMP_BIN\" 2>/dev/null || true",
+            "chown root:wheel \"$TMP_BIN\"",
+            "chmod 755 \"$TMP_BIN\"",
+        ]
+        if let sha = expectedSrcSHA256, !sha.isEmpty {
+            lines.append("[ \"$(/usr/bin/shasum -a 256 \"$TMP_BIN\" | /usr/bin/awk '{print $1}')\" = \(Proc.q(sha)) ]")
+        }
+        lines += [
+            "/usr/bin/codesign --verify --strict \"$TMP_BIN\"",
+            "mv -f \"$TMP_BIN\" \(Proc.q(binaryPath))",
+            "rm -f \"$TMP_PLIST\"",
+            "printf '%s' \(Proc.q(plistB64)) | /usr/bin/base64 -D > \"$TMP_PLIST\"",
+            "chown root:wheel \"$TMP_PLIST\"",
+            "chmod 644 \"$TMP_PLIST\"",
+            "mv -f \"$TMP_PLIST\" \(Proc.q(plistPath))",
         ]
         if overwriteConfig {
             lines += [
-                "cp \(Proc.q(tmpConfigPath)) \(Proc.q(defaultConfigPath))",
-                "chown root:wheel \(Proc.q(defaultConfigPath))",
-                "chmod 644 \(Proc.q(defaultConfigPath))",
+                "rm -f \"$TMP_CFG\"",
+                "printf '%s' \(Proc.q(configB64)) | /usr/bin/base64 -D > \"$TMP_CFG\"",
+                "chown root:wheel \"$TMP_CFG\"",
+                "chmod 644 \"$TMP_CFG\"",
+                "mv -f \"$TMP_CFG\" \(Proc.q(defaultConfigPath))",
             ]
         } else {
-            lines.append("if [ ! -f \(Proc.q(defaultConfigPath)) ]; then cp \(Proc.q(tmpConfigPath)) \(Proc.q(defaultConfigPath)) && chown root:wheel \(Proc.q(defaultConfigPath)) && chmod 644 \(Proc.q(defaultConfigPath)); fi")
+            lines.append("if [ ! -f \(Proc.q(defaultConfigPath)) ]; then rm -f \"$TMP_CFG\" && printf '%s' \(Proc.q(configB64)) | /usr/bin/base64 -D > \"$TMP_CFG\" && chown root:wheel \"$TMP_CFG\" && chmod 644 \"$TMP_CFG\" && mv -f \"$TMP_CFG\" \(Proc.q(defaultConfigPath)); fi")
         }
         if let desired = initialLidSleepDisabled {
             lines.append("/usr/bin/pmset -a disablesleep \(desired ? "1" : "0")")
@@ -362,10 +391,38 @@ public enum PrivilegedHelper {
         return lines.joined(separator: "; ")
     }
 
+    /// 兼容旧测试签名：不再从用户可写临时路径复制文件，改为直接在 root shell 内生成静态 plist 与配置
+    static func buildInstallShell(
+        srcBin: String,
+        tmpPlistPath: String,
+        tmpConfigPath: String,
+        overwriteConfig: Bool,
+        initialLidSleepDisabled: Bool?
+    ) -> String {
+        _ = tmpPlistPath
+        _ = tmpConfigPath
+        let plistData = (try? launchDaemonPlistData()) ?? Data()
+        let seed = PersistentPowerConfig(lidSleepDisabled: initialLidSleepDisabled ?? false, updatedAt: 0)
+        let configData = (try? JSONEncoder().encode(seed)) ?? Data("{\"lidSleepDisabled\":false}".utf8)
+        return buildInstallShell(
+            srcBin: srcBin,
+            plistData: plistData,
+            configData: configData,
+            overwriteConfig: overwriteConfig,
+            initialLidSleepDisabled: initialLidSleepDisabled
+        )
+    }
+
     /// 卸载系统 LaunchDaemon 与免密后台服务（保留或清除持久化配置可选）
     public static func uninstall(via mode: PowerManager.AuthMode = .osascript) throws {
         if isReachable(), let resp = try? send(HelperRequest(action: "uninstall"), timeoutSeconds: 5), resp.ok {
-            Thread.sleep(forTimeInterval: 0.3)
+            let checkSystemFiles = (socketPath == defaultSocketPath)
+            for _ in 0..<30 {
+                let sockGone = !FileManager.default.fileExists(atPath: socketPath)
+                let sysGone = !checkSystemFiles || !isInstalled
+                if sockGone && sysGone { break }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
             return
         }
         let shell = [
@@ -434,7 +491,7 @@ public enum PrivilegedHelper {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        var addr = makeSockAddr(path)
+        var addr = try makeSockAddr(path)
         let connectRes = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                 Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
@@ -454,12 +511,23 @@ public enum PrivilegedHelper {
 
     // MARK: - 守护进程主循环（root LaunchDaemon，纯内核事件驱动 · 零空闲定时唤醒）
 
+    private static let daemonStateLock = NSLock()
     private static var daemonStopFlag: sig_atomic_t = 0
     private static var stopPipeWriteFD: Int32 = -1
     private static var guardReassertCount: Int = 0
     private static var lastGuardReassertAt: TimeInterval? = nil
+    private static var lastGuardEventUptime: TimeInterval = 0
+    private static var guardReassertTimestamps: [TimeInterval] = []
+    private static var guardBackoffUntilUptime: TimeInterval = 0
+
+    static let guardCoalesceWindow: TimeInterval = 0.15
+    static let guardRateWindow: TimeInterval = 60.0
+    static let guardMaxReassertsPerWindow: Int = 6
+    static let guardBackoffDuration: TimeInterval = 15.0
 
     static func requestDaemonStop() {
+        let savedErrno = errno
+        defer { errno = savedErrno }
         daemonStopFlag = 1
         let wfd = stopPipeWriteFD
         if wfd >= 0 {
@@ -475,9 +543,102 @@ public enum PrivilegedHelper {
         }
     }
 
-    private static func drainNonBlocking(_ fd: Int32) {
+    /// 清空非阻塞 fd 中已到达的数据；返回 true 表示遇到 EOF 或不可恢复读取错误
+    @discardableResult
+    static func drainNonBlocking(_ fd: Int32) -> Bool {
         var buf = [UInt8](repeating: 0, count: 64)
-        while Darwin.read(fd, &buf, buf.count) > 0 {}
+        while true {
+            let n = Darwin.read(fd, &buf, buf.count)
+            if n > 0 { continue }
+            if n == 0 { return true }
+            let err = errno
+            if err == EINTR { continue }
+            if err == EAGAIN || err == EWOULDBLOCK { return false }
+            return true
+        }
+    }
+
+    /// 守护进程启动时限制日志体积，防止长期运行或异常风暴导致 /var/log 无限增长
+    static func capLogFileIfNeeded(
+        at path: String = defaultLogPath,
+        maxBytes: Int = 1_048_576,
+        keepBytes: Int = 65_536
+    ) {
+        let fd = Darwin.open(path, O_RDWR | O_NOFOLLOW)
+        guard fd >= 0 else { return }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > off_t(maxBytes) else {
+            return
+        }
+
+        let keep = min(max(0, keepBytes), Int(st.st_size))
+        if keep > 0 {
+            var tail = [UInt8](repeating: 0, count: keep)
+            let offset = st.st_size - off_t(keep)
+            let readCount = tail.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.pread(fd, base, keep, offset)
+            }
+            if readCount > 0 {
+                var startIdx = 0
+                if let nl = tail[..<readCount].firstIndex(of: 0x0A), nl + 1 < readCount {
+                    startIdx = nl + 1
+                }
+                let writeLen = readCount - startIdx
+                let written = tail.withUnsafeBytes { raw -> Int in
+                    guard let base = raw.baseAddress else { return -1 }
+                    return Darwin.pwrite(fd, base.advanced(by: startIdx), writeLen, 0)
+                }
+                if written == writeLen {
+                    _ = Darwin.ftruncate(fd, off_t(writeLen))
+                    _ = Darwin.lseek(STDERR_FILENO, 0, SEEK_END)
+                    return
+                }
+            }
+        }
+        _ = Darwin.ftruncate(fd, 0)
+        _ = Darwin.lseek(STDERR_FILENO, 0, SEEK_END)
+    }
+
+    private struct NotifySubscription {
+        let name: String
+        let token: Int32
+        let fd: Int32
+    }
+
+    private static func registerNotifySubscription(_ name: String) -> NotifySubscription? {
+        #if DISPLAYFOCUS_FIXTURES
+        if let reg = notifyRegisterOverride {
+            guard let pair = reg(name), pair.fd >= 0 else { return nil }
+            setNonBlocking(pair.fd)
+            return NotifySubscription(name: name, token: pair.token, fd: pair.fd)
+        }
+        #endif
+        var nfd: Int32 = -1
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        let status = name.withCString { cName in
+            notify_register_file_descriptor(cName, &nfd, 0, &token)
+        }
+        guard status == NOTIFY_STATUS_OK, nfd >= 0 else {
+            if token != NOTIFY_TOKEN_INVALID { _ = notify_cancel(token) }
+            return nil
+        }
+        setNonBlocking(nfd)
+        return NotifySubscription(name: name, token: token, fd: nfd)
+    }
+
+    private static func cancelNotifySubscription(_ sub: NotifySubscription) {
+        #if DISPLAYFOCUS_FIXTURES
+        if let cancel = notifyCancelOverride {
+            cancel(sub.token)
+            return
+        }
+        #endif
+        _ = notify_cancel(sub.token)
     }
 
     /// 启动 Unix Socket 服务，开机自动套用持久化「合盖不休眠」，并通过内核 Darwin notify 事件实现 0 空闲定时唤醒的防覆盖守护
@@ -488,9 +649,17 @@ public enum PrivilegedHelper {
         onReady: (() -> Void)? = nil
     ) throws {
         signal(SIGPIPE, SIG_IGN)
+        if geteuid() == 0 {
+            capLogFileIfNeeded()
+        }
         daemonStopFlag = 0
+        daemonStateLock.lock()
         guardReassertCount = 0
         lastGuardReassertAt = nil
+        lastGuardEventUptime = 0
+        guardReassertTimestamps.removeAll()
+        guardBackoffUntilUptime = 0
+        daemonStateLock.unlock()
 
         // 自唤醒管道：SIGTERM / SIGINT / requestDaemonStop() 写入 1 字节立即唤醒阻塞式 poll(-1)
         var stopFDs: [Int32] = [-1, -1]
@@ -500,14 +669,16 @@ public enum PrivilegedHelper {
         setNonBlocking(stopFDs[0])
         setNonBlocking(stopFDs[1])
         stopPipeWriteFD = stopFDs[1]
+        signal(SIGTERM) { _ in PrivilegedHelper.requestDaemonStop() }
+        signal(SIGINT) { _ in PrivilegedHelper.requestDaemonStop() }
         defer {
+            // 先恢复默认信号处理，再清空 stopPipeWriteFD 并关闭管道，避免竞态写入已回收 fd
+            signal(SIGTERM, SIG_DFL)
+            signal(SIGINT, SIG_DFL)
             stopPipeWriteFD = -1
             Darwin.close(stopFDs[0])
             Darwin.close(stopFDs[1])
         }
-
-        signal(SIGTERM) { _ in PrivilegedHelper.requestDaemonStop() }
-        signal(SIGINT) { _ in PrivilegedHelper.requestDaemonStop() }
 
         if enforceBootConfig {
             enforcePersistedPowerOnBootAsync()
@@ -530,22 +701,25 @@ public enum PrivilegedHelper {
         var noSigPipe: Int32 = 1
         _ = setsockopt(serverFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
-        var addr = makeSockAddr(path)
-        let bindRes = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                Darwin.bind(serverFD, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+        var addr = try makeSockAddr(path)
+        let bindRes: Int32 = {
+            let oldMask = Darwin.umask(0o177)
+            defer { Darwin.umask(oldMask) }
+            return withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    Darwin.bind(serverFD, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
             }
-        }
+        }()
         guard bindRes == 0 else {
             throw PrivilegedHelperError.ipcFailed("daemon bind(\(path)) 失败 (errno \(errno))")
         }
 
         if geteuid() == 0 {
             let adminGID = resolveAdminGID()
-            _ = chown(path, 0, adminGID)
-            _ = chmod(path, 0o660)
+            try verifyAndSecurePath(path, mode: 0o660, uid: 0, gid: adminGID, expectSocket: true)
         } else {
-            _ = chmod(path, 0o600)
+            try verifyAndSecurePath(path, mode: 0o600, expectSocket: true)
         }
 
         guard Darwin.listen(serverFD, 16) == 0 else {
@@ -553,44 +727,72 @@ public enum PrivilegedHelper {
         }
 
         // 注册内核级电源/偏好变更文件描述符（notify_cancel 会自动关闭其 fd）
-        var notifyTokens: [Int32] = []
-        var notifyFDs: [Int32] = []
+        var notifySubs: [NotifySubscription] = []
+        var pendingNotifyNames: [String] = []
         for name in powerNotifyNames {
-            var nfd: Int32 = -1
-            var token: Int32 = NOTIFY_TOKEN_INVALID
-            let status = name.withCString { cName in
-                notify_register_file_descriptor(cName, &nfd, 0, &token)
-            }
-            if status == NOTIFY_STATUS_OK && nfd >= 0 {
-                setNonBlocking(nfd)
-                notifyTokens.append(token)
-                notifyFDs.append(nfd)
+            if let sub = registerNotifySubscription(name) {
+                notifySubs.append(sub)
+            } else {
+                pendingNotifyNames.append(name)
             }
         }
         defer {
-            for token in notifyTokens {
-                _ = notify_cancel(token)
+            for sub in notifySubs {
+                cancelNotifySubscription(sub)
             }
         }
 
         onReady?()
 
-        // 纯事件驱动时 poll(-1) 无限期在内核中挂起（0 次空闲定时唤醒）；仅在显式指定 guardInterval 或内核 notify 不可用时启用定时回退
-        let effectiveInterval: TimeInterval = (guardInterval > 0)
-            ? guardInterval
-            : (notifyFDs.isEmpty ? 10.0 : 0)
-        let pollMs: Int32 = effectiveInterval > 0
-            ? max(20, min(5000, Int32(effectiveInterval * 1000)))
-            : -1
+        let notifyFallbackInterval: TimeInterval = 5.0
+        let notifyReregisterBackoff: TimeInterval = 5.0
+        var lastNotifyReregisterUptime: TimeInterval = 0
         var lastGuardUptime = ProcessInfo.processInfo.systemUptime
+        var pendingPowerGuardDeadline: TimeInterval? = nil
 
         while daemonStopFlag == 0 {
+            // 若存在因 notifyd 重启或初始注册失败而缺失的通道，按退避周期尝试重新注册
+            if !pendingNotifyNames.isEmpty {
+                let now = ProcessInfo.processInfo.systemUptime
+                if lastNotifyReregisterUptime == 0 || (now - lastNotifyReregisterUptime >= notifyReregisterBackoff) {
+                    lastNotifyReregisterUptime = now
+                    var stillPending: [String] = []
+                    for name in pendingNotifyNames {
+                        if let sub = registerNotifySubscription(name) {
+                            notifySubs.append(sub)
+                        } else {
+                            stillPending.append(name)
+                        }
+                    }
+                    pendingNotifyNames = stillPending
+                }
+            }
+
+            // 纯事件驱动时 poll(-1) 无限期在内核中挂起（0 次空闲定时唤醒）；
+            // 仅在显式指定 guardInterval、所有 notifyFD 失效（5000ms 回退）或存在合并/重注册截止期时设置有限超时
+            let effectiveInterval: TimeInterval = (guardInterval > 0)
+                ? guardInterval
+                : (notifySubs.isEmpty ? notifyFallbackInterval : 0)
+            var pollMs: Int32
+            if effectiveInterval > 0 {
+                pollMs = max(20, min(5000, Int32(effectiveInterval * 1000)))
+            } else if !pendingNotifyNames.isEmpty {
+                pollMs = Int32(notifyReregisterBackoff * 1000)
+            } else {
+                pollMs = -1
+            }
+            if let deadline = pendingPowerGuardDeadline {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                let waitMs: Int32 = remaining <= 0 ? 0 : max(1, Int32(ceil(remaining * 1000)))
+                pollMs = (pollMs < 0) ? waitMs : min(pollMs, waitMs)
+            }
+
             var pfds: [pollfd] = [
                 pollfd(fd: serverFD, events: Int16(POLLIN), revents: 0),
                 pollfd(fd: stopFDs[0], events: Int16(POLLIN), revents: 0),
             ]
-            for nfd in notifyFDs {
-                pfds.append(pollfd(fd: nfd, events: Int16(POLLIN), revents: 0))
+            for sub in notifySubs {
+                pfds.append(pollfd(fd: sub.fd, events: Int16(POLLIN), revents: 0))
             }
 
             let pr = pfds.withUnsafeMutableBufferPointer { buf in
@@ -601,11 +803,18 @@ public enum PrivilegedHelper {
                 break
             }
 
+            let errMask = Int16(POLLHUP | POLLERR | POLLNVAL)
+
             if (pfds[1].revents & Int16(POLLIN)) != 0 {
-                drainNonBlocking(stopFDs[0])
-                if daemonStopFlag != 0 { break }
+                let stopEOF = drainNonBlocking(stopFDs[0])
+                if daemonStopFlag != 0 || stopEOF { break }
+            } else if (pfds[1].revents & errMask) != 0 {
+                break
             }
 
+            if (pfds[0].revents & Int16(POLLERR | POLLNVAL)) != 0 {
+                break
+            }
             if (pfds[0].revents & Int16(POLLIN)) != 0 {
                 let clientFD = Darwin.accept(serverFD, nil, nil)
                 if clientFD >= 0 {
@@ -613,21 +822,70 @@ public enum PrivilegedHelper {
                 }
             }
 
+            if daemonStopFlag != 0 { break }
+
             var powerEventTriggered = false
-            for idx in 2..<pfds.count {
-                if (pfds[idx].revents & Int16(POLLIN)) != 0 {
-                    drainNonBlocking(pfds[idx].fd)
-                    powerEventTriggered = true
+            var deadIndices: [Int] = []
+            for i in 0..<notifySubs.count {
+                let revents = pfds[2 + i].revents
+                let hasErr = (revents & errMask) != 0
+                let hasIn = (revents & Int16(POLLIN)) != 0
+                var broken = hasErr
+                if hasIn {
+                    if drainNonBlocking(notifySubs[i].fd) {
+                        broken = true
+                    } else if !hasErr {
+                        powerEventTriggered = true
+                    }
+                }
+                if broken {
+                    deadIndices.append(i)
                 }
             }
+            if !deadIndices.isEmpty {
+                let now = ProcessInfo.processInfo.systemUptime
+                for idx in deadIndices.reversed() {
+                    let dead = notifySubs.remove(at: idx)
+                    cancelNotifySubscription(dead)
+                    if !pendingNotifyNames.contains(dead.name) {
+                        pendingNotifyNames.append(dead.name)
+                    }
+                }
+                lastNotifyReregisterUptime = now
+            }
+
             if powerEventTriggered && daemonStopFlag == 0 {
-                guardPersistedLidSleepIfNeeded()
-                lastGuardUptime = ProcessInfo.processInfo.systemUptime
-            } else if effectiveInterval > 0 && daemonStopFlag == 0 {
+                if guardInterval > 0 {
+                    pendingPowerGuardDeadline = nil
+                    guardPersistedLidSleepIfNeeded(bypassCoalesce: true)
+                    lastGuardUptime = ProcessInfo.processInfo.systemUptime
+                } else {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    daemonStateLock.lock()
+                    let prevEvent = lastGuardEventUptime
+                    daemonStateLock.unlock()
+                    if prevEvent == 0 || (now - prevEvent) >= guardCoalesceWindow {
+                        pendingPowerGuardDeadline = nil
+                        guardPersistedLidSleepIfNeeded(bypassCoalesce: true)
+                        lastGuardUptime = ProcessInfo.processInfo.systemUptime
+                    } else if pendingPowerGuardDeadline == nil {
+                        pendingPowerGuardDeadline = prevEvent + guardCoalesceWindow
+                    }
+                }
+            }
+
+            if let deadline = pendingPowerGuardDeadline, daemonStopFlag == 0 {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= deadline {
+                    pendingPowerGuardDeadline = nil
+                    guardPersistedLidSleepIfNeeded(bypassCoalesce: true)
+                    lastGuardUptime = ProcessInfo.processInfo.systemUptime
+                }
+            } else if effectiveInterval > 0 && daemonStopFlag == 0 && !powerEventTriggered {
                 let now = ProcessInfo.processInfo.systemUptime
                 if now - lastGuardUptime >= effectiveInterval {
                     lastGuardUptime = now
-                    guardPersistedLidSleepIfNeeded()
+                    guardPersistedLidSleepIfNeeded(bypassCoalesce: true)
                 }
             }
         }
@@ -638,39 +896,94 @@ public enum PrivilegedHelper {
             // 系统刚启动时 powerd 可能需要几秒才接受 pmset 设置，循环重试至确认生效
             for _ in 0..<15 {
                 if daemonStopFlag != 0 { return }
-                guard let cfg = readPersistedConfig(), cfg.lidSleepDisabled else { return }
-                if queryPmsetLidSleepDisabled() { return }
-                if case .success(true) = applyPmsetLidSleepDisabled(true) {
-                    return
-                }
+                let done: Bool = {
+                    daemonStateLock.lock()
+                    defer { daemonStateLock.unlock() }
+                    if daemonStopFlag != 0 { return true }
+                    guard let cfg = readPersistedConfigLocked(), cfg.lidSleepDisabled else { return true }
+                    if queryPmsetLidSleepDisabled() { return true }
+                    guard readPersistedConfigLocked()?.lidSleepDisabled == true else { return true }
+                    if case .success(true) = applyPmsetLidSleepDisabled(true) {
+                        return true
+                    }
+                    return false
+                }()
+                if done { return }
                 Thread.sleep(forTimeInterval: 1.0)
             }
         }
     }
 
     /// 持续防覆盖守护：仅在 power.json 明确为 lidSleepDisabled == true 时运行；
-    /// 通过零子进程 IOKit 读取检测 SleepDisabled 是否被第三方应用或电源事件意外改为 0，若被覆盖则立即重设。
-    static func guardPersistedLidSleepIfNeeded() {
-        guard let cfg = readPersistedConfig(), cfg.lidSleepDisabled else { return }
+    /// 通过零子进程 IOKit 读取检测 SleepDisabled 是否被第三方应用或电源事件意外改为 0，若被覆盖则立即重设，并带事件合并与频率限制防风暴。
+    static func guardPersistedLidSleepIfNeeded(bypassCoalesce: Bool = false) {
+        if !bypassCoalesce {
+            let sleepFor: TimeInterval = {
+                daemonStateLock.lock()
+                defer { daemonStateLock.unlock() }
+                guard lastGuardEventUptime > 0 else { return 0 }
+                let now = ProcessInfo.processInfo.systemUptime
+                let remaining = (lastGuardEventUptime + guardCoalesceWindow) - now
+                return remaining > 0 ? min(remaining, guardCoalesceWindow) : 0
+            }()
+            if sleepFor > 0 {
+                Thread.sleep(forTimeInterval: sleepFor)
+                if daemonStopFlag != 0 { return }
+            }
+        }
+
+        daemonStateLock.lock()
+        defer { daemonStateLock.unlock() }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        lastGuardEventUptime = now
+
+        guard let cfg = readPersistedConfigLocked(), cfg.lidSleepDisabled else { return }
         guard !queryPmsetLidSleepDisabled() else { return }
+
+        if now < guardBackoffUntilUptime {
+            return
+        }
+        guardReassertTimestamps.removeAll { now - $0 > guardRateWindow }
+        if guardReassertTimestamps.count >= guardMaxReassertsPerWindow {
+            guardBackoffUntilUptime = now + guardBackoffDuration
+            let ts = ISO8601DateFormatter().string(from: Date())
+            fputs("[\(ts)] DisplayFocusHelper: rate-limited (\(guardMaxReassertsPerWindow) reassertions in \(Int(guardRateWindow))s); backing off for \(Int(guardBackoffDuration))s\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        guard readPersistedConfigLocked()?.lidSleepDisabled == true else { return }
+
         let ts = ISO8601DateFormatter().string(from: Date())
         switch applyPmsetLidSleepDisabled(true) {
         case .success(true):
             guardReassertCount += 1
             lastGuardReassertAt = Date().timeIntervalSince1970
+            guardReassertTimestamps.append(ProcessInfo.processInfo.systemUptime)
             fputs("[\(ts)] DisplayFocusHelper: detected external SleepDisabled=0 reset; re-applied SleepDisabled=1 (count=\(guardReassertCount))\n", stderr)
             fflush(stderr)
         case .success(false):
+            guardReassertTimestamps.append(ProcessInfo.processInfo.systemUptime)
             fputs("[\(ts)] DisplayFocusHelper: re-applied SleepDisabled=1 after external reset, but readback stayed 0\n", stderr)
             fflush(stderr)
         case .failure(let err):
+            guardReassertTimestamps.append(ProcessInfo.processInfo.systemUptime)
             fputs("[\(ts)] DisplayFocusHelper: failed to re-apply SleepDisabled=1 after external reset: \(err)\n", stderr)
             fflush(stderr)
         }
     }
 
     private static func handleClient(fd: Int32) {
-        defer { Darwin.close(fd) }
+        var clientClosed = false
+        func closeClientIfNeeded() {
+            if !clientClosed {
+                clientClosed = true
+                Darwin.close(fd)
+            }
+        }
+        defer { closeClientIfNeeded() }
+
         var noSigPipe: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: 5, tv_usec: 0)
@@ -706,15 +1019,19 @@ public enum PrivilegedHelper {
         }
 
         if shouldTriggerUninstall {
-            daemonStopFlag = 1
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+            // 先完成响应写入并关闭客户端 fd（防止重复 close），再同步清理文件与 bootout，避免主循环提前退出跳过卸载
+            _ = Darwin.shutdown(fd, SHUT_WR)
+            closeClientIfNeeded()
+
+            if geteuid() == 0 {
                 try? FileManager.default.removeItem(atPath: plistPath)
                 try? FileManager.default.removeItem(atPath: binaryPath)
-                try? FileManager.default.removeItem(atPath: configPath)
-                _ = Darwin.unlink(socketPath)
-                if geteuid() == 0 {
-                    _ = Proc.run("/bin/launchctl", ["bootout", "system/\(label)"])
-                }
+            }
+            try? FileManager.default.removeItem(atPath: configPath)
+            _ = Darwin.unlink(socketPath)
+            requestDaemonStop()
+            if geteuid() == 0 {
+                _ = Proc.run("/bin/launchctl", ["bootout", "system/\(label)"])
             }
         }
     }
@@ -722,31 +1039,39 @@ public enum PrivilegedHelper {
     static func processRequest(_ req: HelperRequest) -> (HelperResponse, Bool) {
         switch req.action {
         case "ping":
-            let persisted = readPersistedConfig()?.lidSleepDisabled
+            daemonStateLock.lock()
+            let persisted = readPersistedConfigLocked()?.lidSleepDisabled
             let actual = queryPmsetLidSleepDisabled()
+            let count = guardReassertCount
+            let lastAt = lastGuardReassertAt
+            daemonStateLock.unlock()
             return (HelperResponse(
                 ok: true,
                 version: protocolVersion,
                 uid: geteuid(),
                 persistedLidSleepDisabled: persisted,
                 actualLidSleepDisabled: actual,
-                reassertCount: guardReassertCount,
-                lastReassertAt: lastGuardReassertAt
+                reassertCount: count,
+                lastReassertAt: lastAt
             ), false)
 
         case "set_lid_sleep_disabled":
             guard let disabled = req.disabled else {
                 return (HelperResponse(ok: false, error: "缺少 disabled 参数"), false)
             }
+            daemonStateLock.lock()
+            defer { daemonStateLock.unlock() }
             do {
                 let cfg = PersistentPowerConfig(lidSleepDisabled: disabled, updatedAt: Date().timeIntervalSince1970)
-                try writePersistedConfig(cfg)
+                try writePersistedConfigLocked(cfg)
             } catch {
                 return (HelperResponse(ok: false, error: "写入持久化配置失败：\(error)"), false)
             }
             if !disabled {
                 guardReassertCount = 0
                 lastGuardReassertAt = nil
+                guardReassertTimestamps.removeAll()
+                guardBackoffUntilUptime = 0
             }
             switch applyPmsetLidSleepDisabled(disabled) {
             case .success(let actual):
@@ -764,7 +1089,9 @@ public enum PrivilegedHelper {
             }
 
         case "sync_lid_sleep":
-            let persisted = readPersistedConfig()?.lidSleepDisabled
+            daemonStateLock.lock()
+            defer { daemonStateLock.unlock() }
+            let persisted = readPersistedConfigLocked()?.lidSleepDisabled
             let actualBefore = queryPmsetLidSleepDisabled()
             if let desired = persisted, desired != actualBefore {
                 switch applyPmsetLidSleepDisabled(desired) {
@@ -795,19 +1122,27 @@ public enum PrivilegedHelper {
         case "hidpi_install":
             guard let vHex = req.vendorHex, let pHex = req.productHex,
                   isValidHexID(vHex), isValidHexID(pHex),
-                  let b64 = req.plistBase64, let data = Data(base64Encoded: b64) else {
+                  let b64 = req.plistBase64, let rawData = Data(base64Encoded: b64) else {
                 return (HelperResponse(ok: false, error: "HiDPI 参数无效"), false)
             }
-            guard (try? PropertyListSerialization.propertyList(from: data, format: nil)) is [String: Any] else {
-                return (HelperResponse(ok: false, error: "HiDPI Plist 格式无效"), false)
+            let sanitizedData: Data
+            do {
+                sanitizedData = try validateAndSanitizeHiDPIPlist(rawData, vendorHex: vHex, productHex: pHex)
+            } catch let err as PrivilegedHelperError {
+                return (HelperResponse(ok: false, error: err.description), false)
+            } catch {
+                return (HelperResponse(ok: false, error: "HiDPI Plist 校验失败：\(error)"), false)
             }
             let dir = "\(hidpiBaseDir)/DisplayVendorID-\(vHex)"
             let file = "\(dir)/DisplayProductID-\(pHex)"
             do {
                 try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                try data.write(to: URL(fileURLWithPath: file), options: .atomic)
-                _ = chmod(file, 0o644)
-                if geteuid() == 0 { _ = chown(file, 0, 0) }
+                var dirSt = stat()
+                guard Darwin.lstat(dir, &dirSt) == 0, (dirSt.st_mode & S_IFMT) == S_IFDIR else {
+                    return (HelperResponse(ok: false, error: "HiDPI 目录无效（不允许符号链接）"), false)
+                }
+                try sanitizedData.write(to: URL(fileURLWithPath: file), options: .atomic)
+                try verifyAndSecurePath(file, mode: 0o644, uid: 0, gid: 0, expectSocket: false)
                 return (HelperResponse(ok: true, version: protocolVersion, uid: geteuid()), false)
             } catch {
                 return (HelperResponse(ok: false, error: "写入 HiDPI 失败：\(error)"), false)
@@ -820,9 +1155,12 @@ public enum PrivilegedHelper {
             }
             let dir = "\(hidpiBaseDir)/DisplayVendorID-\(vHex)"
             let file = "\(dir)/DisplayProductID-\(pHex)"
-            try? FileManager.default.removeItem(atPath: file)
-            if let contents = try? FileManager.default.contentsOfDirectory(atPath: dir), contents.isEmpty {
-                try? FileManager.default.removeItem(atPath: dir)
+            var dirSt = stat()
+            if Darwin.lstat(dir, &dirSt) == 0, (dirSt.st_mode & S_IFMT) == S_IFDIR {
+                _ = Darwin.unlink(file)
+                if let contents = try? FileManager.default.contentsOfDirectory(atPath: dir), contents.isEmpty {
+                    _ = Darwin.rmdir(dir)
+                }
             }
             return (HelperResponse(ok: true, version: protocolVersion, uid: geteuid()), false)
 
@@ -834,7 +1172,110 @@ public enum PrivilegedHelper {
         }
     }
 
-    // MARK: - 内部系统调用辅助
+    // MARK: - 内部系统调用与安全校验辅助
+
+    private static func exactInt(_ value: Any?) -> Int? {
+        guard let num = value as? NSNumber else { return nil }
+        if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+        if CFNumberIsFloatType(num) { return nil }
+        return num.intValue
+    }
+
+    /// 严格校验 HiDPI 覆盖 Plist 白名单结构并重新序列化为干净的 XML，拒绝任意未知键或原始客户端字节
+    static func validateAndSanitizeHiDPIPlist(
+        _ data: Data,
+        vendorHex: String,
+        productHex: String
+    ) throws -> Data {
+        guard isValidHexID(vendorHex), isValidHexID(productHex),
+              let expectedVendor = UInt32(vendorHex, radix: 16),
+              let expectedProduct = UInt32(productHex, radix: 16) else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI 参数无效")
+        }
+        guard let rawObj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = rawObj as? [String: Any] else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI Plist 格式无效")
+        }
+        let allowedKeys: Set<String> = [
+            "DisplayProductName",
+            "DisplayVendorID",
+            "DisplayProductID",
+            "scale-resolutions",
+        ]
+        guard Set(dict.keys) == allowedKeys else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI Plist 仅允许标准白名单字段")
+        }
+        guard let productName = dict["DisplayProductName"] as? String,
+              productName.count <= 128,
+              !productName.contains("\0") else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI DisplayProductName 无效")
+        }
+        guard let vendorID = exactInt(dict["DisplayVendorID"]),
+              vendorID >= 0,
+              UInt32(exactly: vendorID) == expectedVendor else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI DisplayVendorID 与请求不匹配")
+        }
+        guard let productID = exactInt(dict["DisplayProductID"]),
+              productID >= 0,
+              UInt32(exactly: productID) == expectedProduct else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI DisplayProductID 与请求不匹配")
+        }
+        guard let rawResolutions = dict["scale-resolutions"] as? [Any],
+              (1...64).contains(rawResolutions.count) else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI scale-resolutions 数量无效")
+        }
+        var resolutions: [Data] = []
+        resolutions.reserveCapacity(rawResolutions.count)
+        for item in rawResolutions {
+            guard let entry = item as? Data, (entry.count == 8 || entry.count == 16) else {
+                throw PrivilegedHelperError.invalidRequest("HiDPI scale-resolutions 条目格式无效")
+            }
+            resolutions.append(entry)
+        }
+        let cleanDict: [String: Any] = [
+            "DisplayProductName": productName,
+            "DisplayVendorID": Int(expectedVendor),
+            "DisplayProductID": Int(expectedProduct),
+            "scale-resolutions": resolutions,
+        ]
+        guard let sanitized = try? PropertyListSerialization.data(fromPropertyList: cleanDict, format: .xml, options: 0) else {
+            throw PrivilegedHelperError.invalidRequest("HiDPI Plist 序列化失败")
+        }
+        return sanitized
+    }
+
+    private static func verifyAndSecurePath(
+        _ path: String,
+        mode: mode_t,
+        uid: uid_t = 0,
+        gid: gid_t = 0,
+        expectSocket: Bool
+    ) throws {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0 else {
+            throw PrivilegedHelperError.ipcFailed("lstat(\(path)) 失败 (errno \(errno))")
+        }
+        let fileType = st.st_mode & S_IFMT
+        if expectSocket {
+            guard fileType == S_IFSOCK else {
+                throw PrivilegedHelperError.ipcFailed("路径并非 Unix Socket：\(path)")
+            }
+        } else {
+            guard fileType == S_IFREG else {
+                throw PrivilegedHelperError.ipcFailed("路径并非普通文件：\(path)")
+            }
+        }
+        if geteuid() == 0 {
+            guard Darwin.lchown(path, uid, gid) == 0 else {
+                throw PrivilegedHelperError.ipcFailed("lchown(\(path)) 失败 (errno \(errno))")
+            }
+            guard Darwin.chmod(path, mode) == 0 else {
+                throw PrivilegedHelperError.ipcFailed("chmod(\(path)) 失败 (errno \(errno))")
+            }
+        } else {
+            _ = Darwin.chmod(path, mode)
+        }
+    }
 
     private static func queryPmsetLidSleepDisabled() -> Bool {
         #if DISPLAYFOCUS_FIXTURES
@@ -870,14 +1311,23 @@ public enum PrivilegedHelper {
     static func isAuthorizedPeer(uid: uid_t) -> Bool {
         if uid == 0 || uid == geteuid() { return true }
         let adminGID = resolveAdminGID()
-        guard let pw = getpwuid(uid), let name = pw.pointee.pw_name else { return false }
+        guard let pw = getpwuid(uid), let rawName = pw.pointee.pw_name else { return false }
+        let userName = String(cString: rawName)
         let baseGID = Int32(pw.pointee.pw_gid)
         if gid_t(baseGID) == adminGID { return true }
+        let maxGroups: Int32 = 1024
         var ngroups: Int32 = 64
         var groups = [Int32](repeating: 0, count: Int(ngroups))
-        if getgrouplist(name, baseGID, &groups, &ngroups) == -1 && ngroups > 0 {
-            groups = [Int32](repeating: 0, count: Int(ngroups))
-            _ = getgrouplist(name, baseGID, &groups, &ngroups)
+        let res = userName.withCString { cName in
+            getgrouplist(cName, baseGID, &groups, &ngroups)
+        }
+        if res == -1 && ngroups > 0 {
+            let capped = min(ngroups, maxGroups)
+            ngroups = capped
+            groups = [Int32](repeating: 0, count: Int(capped))
+            _ = userName.withCString { cName in
+                getgrouplist(cName, baseGID, &groups, &ngroups)
+            }
         }
         let count = max(0, min(Int(ngroups), groups.count))
         for i in 0..<count where gid_t(groups[i]) == adminGID {
@@ -886,16 +1336,18 @@ public enum PrivilegedHelper {
         return false
     }
 
-    private static func makeSockAddr(_ path: String) -> sockaddr_un {
+    static func makeSockAddr(_ path: String) throws -> sockaddr_un {
+        let bytes = Array(path.utf8)
+        guard !bytes.isEmpty, bytes.count < 104 else {
+            throw PrivilegedHelperError.invalidRequest("Unix Socket 路径长度无效（\(bytes.count) 字节，允许 1..103 字节）")
+        }
         var addr = sockaddr_un()
         addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
         withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
             ptr.withMemoryRebound(to: UInt8.self, capacity: 104) { dst in
-                let n = min(bytes.count, 103)
-                for i in 0..<n { dst[i] = bytes[i] }
-                dst[n] = 0
+                for i in 0..<bytes.count { dst[i] = bytes[i] }
+                dst[bytes.count] = 0
             }
         }
         return addr

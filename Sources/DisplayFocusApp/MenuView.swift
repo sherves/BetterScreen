@@ -57,8 +57,13 @@ struct MenuView: View {
         .padding(18)
         .frame(width: 408)
         .background(Color(nsColor: .windowBackgroundColor))
+        .background(
+            WindowVisibilityBridge { visible in
+                m.setPopoverVisible(visible)
+            }
+            .frame(width: 0, height: 0)
+        )
         .tint(Theme.accent)
-        .onAppear { m.setPopoverVisible(true) }
         .onDisappear { m.setPopoverVisible(false) }
     }
 
@@ -119,7 +124,7 @@ struct MenuView: View {
             Circle().fill(m.builtinState == .enabled ? Color.green : Theme.accent).frame(width: 6, height: 6)
             Text(m.statusLine).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
             Spacer()
-            RoundIconButton(systemName: "arrow.clockwise.circle", size: 28, help: "重新启动 DisplayFocus") { NSApp.terminate(nil) }
+            RoundIconButton(systemName: "arrow.clockwise.circle", size: 28, help: "重新启动 DisplayFocus") { m.restartApp() }
         }
     }
 
@@ -132,7 +137,11 @@ struct MenuView: View {
             HStack(spacing: 8) {
                 PillButton(title: "立即仅外屏", icon: "moon.zzz", selected: true,
                            enabled: m.canUseExternalOnly && !m.trialPending) { m.useExternalOnly() }
-                PillButton(title: m.headlessActive ? "退出无头并恢复" : "临时恢复内屏", icon: "sun.max") { m.recoverDisplay() }
+                PillButton(
+                    title: m.headlessActive ? "退出无头并恢复" : (m.headlessRecoverable ? "恢复物理屏幕" : "临时恢复内屏"),
+                    icon: "sun.max",
+                    enabled: m.busyAction == nil
+                ) { m.recoverDisplay() }
             }
             Text("登录后自动仅外屏，驱动更新无需重新确认。拔掉外屏时恢复内屏，接回后自动关闭。")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -152,12 +161,12 @@ struct MenuView: View {
 
     private var remoteHeadlessCard: some View {
         Card("远程与电源", subtitle: m.helperRunning ? "无头模式重启取消 · 合盖不休眠永久保留" : "适配 RustDesk 远控 · 无头模式重启自动取消", icon: "desktopcomputer",
-             trailing: m.headlessActive ? "无头运行中" : nil) {
+             trailing: m.headlessActive ? "无头运行中" : (m.headlessRecoverable ? "待恢复屏幕" : nil)) {
             HStack(spacing: 8) {
                 PillButton(
-                    title: m.headlessActive ? "退出无头模式" : "开启全黑无头",
-                    icon: m.headlessActive ? "eye" : "eye.slash",
-                    selected: m.headlessActive,
+                    title: m.headlessActive ? "退出无头模式" : (m.headlessRecoverable ? "恢复物理屏幕" : "开启全黑无头"),
+                    icon: m.headlessNeedsExit ? "eye" : "eye.slash",
+                    selected: m.headlessNeedsExit,
                     enabled: m.canToggleHeadless
                 ) { m.toggleHeadless() }
                 PillButton(
@@ -192,12 +201,14 @@ struct MenuView: View {
                 }
             }
             Text(m.headlessActive
-                 ? "全黑无头运行中：实体屏已关闭，虚拟屏按原生分辨率输出并保持唤醒；点上方按钮、按快捷键、运行 headless off 或重启 Mac 均可恢复。"
-                 : (m.helperRunning
-                    ? (m.helperNeedsUpdate
-                       ? "当前管理员后台服务为旧版，建议点上方按钮更新至 \(PrivilegedHelper.protocolVersion)：升级为纯内核事件驱动（0 空闲定时唤醒），毫秒级拦截第三方重置。"
-                       : "免密管理员服务已在后台运行：切换「合盖不休眠」免输密码，开启后关机重启自动恢复，并以纯内核事件驱动（0 空闲唤醒）实时拦截第三方软件或电源切换重置。")
-                    : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密、重启不失效且零功耗防第三方覆盖。"))
+                 ? "全黑无头运行中：实体屏已关闭，虚拟屏按原生分辨率输出并保持唤醒；点上方按钮、按快捷键、运行 displayfocus headless off 或重启 Mac 均可恢复。"
+                 : (m.headlessRecoverable
+                    ? "检测到未完成的无头状态（\(m.headlessSummary)）：请点击上方「恢复物理屏幕」、按快捷键、运行 displayfocus headless off 或重启 Mac 恢复实体屏幕。"
+                    : (m.helperRunning
+                       ? (m.helperNeedsUpdate
+                          ? "当前管理员后台服务为旧版，建议点上方按钮更新至 \(PrivilegedHelper.protocolVersion)：升级为纯内核事件驱动（0 空闲定时唤醒），毫秒级拦截第三方重置。"
+                          : "免密管理员服务已在后台运行：切换「合盖不休眠」免输密码，开启后关机重启自动恢复，并以纯内核事件驱动（0 空闲唤醒）实时拦截第三方软件或电源切换重置。")
+                       : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密、重启不失效且零功耗防第三方覆盖。")))
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 TagLabel(
@@ -224,8 +235,8 @@ struct MenuView: View {
             Text("确认画面、鼠标和远控可用。超时将尝试恢复内屏。")
                 .font(.system(size: 11)).foregroundColor(.secondary)
             HStack {
-                PillButton(title: "外屏正常，保留", icon: "checkmark", selected: true) { m.confirmDisable() }
-                PillButton(title: "立即恢复", icon: "arrow.uturn.backward") { m.recoverDisplay() }
+                PillButton(title: "外屏正常，保留", icon: "checkmark", selected: true, enabled: m.busyAction == nil) { m.confirmDisable() }
+                PillButton(title: "立即恢复", icon: "arrow.uturn.backward", enabled: m.busyAction == nil) { m.recoverDisplay() }
             }
         }
         .padding(14)
@@ -331,7 +342,8 @@ struct MenuView: View {
             if let g = m.currentGroup, !g.modes.isEmpty {
                 PillGrid(items: g.modes, columns: 4) { mode in
                     PillButton(title: ModeInfo.hzText(mode.refreshRate).replacingOccurrences(of: "Hz", with: " Hz"),
-                               selected: mode.id == m.current?.id) {
+                               selected: mode.id == m.current?.id,
+                               enabled: m.busyAction == nil) {
                         if mode.id != m.current?.id { m.apply(mode) }
                     }
                 }
@@ -390,14 +402,16 @@ struct MenuView: View {
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(m.busyAction != nil)
+        .opacity(m.busyAction == nil ? 1 : 0.55)
     }
 
     private var hidpiCard: some View {
         Card("HiDPI 覆盖文件", subtitle: m.hidpiInstalled ? "已安装" : "未安装", icon: "wand.and.stars") {
             HStack(spacing: 8) {
                 PillButton(title: m.hidpiInstalled ? "重新写入" : "启用 HiDPI", icon: "plus.circle",
-                           enabled: !m.selectedIsBuiltin) { m.installHiDPI() }
-                PillButton(title: "移除", icon: "trash", enabled: m.hidpiInstalled && !m.selectedIsBuiltin) { m.removeHiDPI() }
+                           enabled: !m.selectedIsBuiltin && m.busyAction == nil) { m.installHiDPI() }
+                PillButton(title: "移除", icon: "trash", enabled: m.hidpiInstalled && !m.selectedIsBuiltin && m.busyAction == nil) { m.removeHiDPI() }
             }
             Text(m.helperRunning
                  ? "免密管理员服务运行中，写入/移除无需再输密码；重新插拔显示器或注销/重启后生效。"
@@ -485,7 +499,7 @@ struct MenuView: View {
                 infoRow("防空闲息屏", m.keepAwakeOn ? "已开启（手动）" : (m.headlessActive ? "已开启（无头联动）" : "未开启"))
                 infoRow("虚拟屏接口", VirtualDisplay.isAvailable ? "可用（CGVirtualDisplay）" : "不可用")
             }
-            Text("终端快捷命令：headless / headless-off / nosleep / allowsleep / displayfocus helper status")
+            Text("终端命令：displayfocus headless on|off · displayfocus nosleep on|off · displayfocus allowsleep · displayfocus helper status")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Card("最近自动操作", icon: "clock.arrow.circlepath") {
@@ -543,6 +557,142 @@ struct MenuView: View {
             Text(k).font(.system(size: 12)).foregroundColor(.secondary)
             Spacer()
             Text(v).font(.system(size: 12)).lineLimit(1)
+        }
+    }
+}
+
+/// 监听 MenuBarExtra(.window) 实际宿主窗口可见性，避免 SwiftUI .onAppear/.onDisappear 在 orderOut 复用宿主视图时失准
+private struct WindowVisibilityBridge: NSViewRepresentable {
+    let onVisibilityChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> VisibilityTrackingView {
+        let view = VisibilityTrackingView()
+        view.onVisibilityChange = onVisibilityChange
+        return view
+    }
+
+    func updateNSView(_ nsView: VisibilityTrackingView, context: Context) {
+        nsView.onVisibilityChange = onVisibilityChange
+    }
+}
+
+private final class VisibilityTrackingView: NSView {
+    var onVisibilityChange: ((Bool) -> Void)?
+    private weak var observedWindow: NSWindow?
+    private nonisolated(unsafe) var tokens: [NSObjectProtocol] = []
+    private var lastDelivered: Bool?
+    private var pendingVisible: Bool?
+    private var scheduledDelivery = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            detachObservers()
+            report(false)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        attach(to: window)
+    }
+
+    deinit {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    private func detachObservers() {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        tokens.removeAll()
+        observedWindow = nil
+    }
+
+    private func attach(to win: NSWindow?) {
+        if win === observedWindow {
+            evaluateVisibility()
+            return
+        }
+        detachObservers()
+        guard let win else {
+            report(false)
+            return
+        }
+        observedWindow = win
+        let nc = NotificationCenter.default
+        tokens.append(
+            nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: win, queue: .main) { [weak self, weak win] _ in
+                Task { @MainActor [weak self, weak win] in
+                    guard let self, let win, self.window === win else { return }
+                    self.report(win.isVisible)
+                }
+            }
+        )
+        tokens.append(
+            nc.addObserver(forName: NSWindow.didResignKeyNotification, object: win, queue: .main) { [weak self, weak win] _ in
+                Task { @MainActor [weak self, weak win] in
+                    guard let self, let win, self.window === win else { return }
+                    self.report(Self.isWindowVisible(win))
+                    DispatchQueue.main.async { [weak self, weak win] in
+                        guard let self, let win, self.window === win else { return }
+                        self.report(Self.isWindowVisible(win))
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak win] in
+                        guard let self, let win, self.window === win else { return }
+                        self.report(Self.isWindowVisible(win))
+                    }
+                }
+            }
+        )
+        tokens.append(
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: win, queue: .main) { [weak self, weak win] _ in
+                Task { @MainActor [weak self, weak win] in
+                    guard let self, let win, self.window === win else { return }
+                    self.report(Self.isWindowVisible(win))
+                }
+            }
+        )
+        tokens.append(
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.report(false)
+                }
+            }
+        )
+        evaluateVisibility()
+        DispatchQueue.main.async { [weak self, weak win] in
+            guard let self, let win, self.window === win else { return }
+            self.evaluateVisibility()
+        }
+    }
+
+    private func evaluateVisibility() {
+        guard let win = window else {
+            report(false)
+            return
+        }
+        report(Self.isWindowVisible(win))
+    }
+
+    private static func isWindowVisible(_ win: NSWindow) -> Bool {
+        win.isVisible && (win.isKeyWindow || win.occlusionState.contains(.visible))
+    }
+
+    private func report(_ visible: Bool) {
+        pendingVisible = visible
+        guard !scheduledDelivery else { return }
+        scheduledDelivery = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scheduledDelivery = false
+            guard let target = self.pendingVisible, self.lastDelivered != target else { return }
+            self.lastDelivered = target
+            self.onVisibilityChange?(target)
         }
     }
 }

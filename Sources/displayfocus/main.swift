@@ -21,10 +21,12 @@ func usage() {
       enable-builtin             重新开启内建屏（自动处理“关闭”、“镜像”或“无头模式”）
       headless on [宽x高] [--no-hidpi] [--nosleep]
                                  开启全黑真无头模式（默认与内建屏原生分辨率一致，重启自动取消）
-      headless off               退出无头模式并恢复所有物理屏幕（无需重启）
+      headless off               退出无头模式并恢复所有物理屏幕（无需重启；别名：headless-off）
+      headless-off               同 headless off（快捷退出无头模式）
       headless status            查看当前无头模式与虚拟屏状态
       nosleep on|off|status [--gui]
                                  永久开启/关闭/查看合盖不休眠（安装免密后台服务后重启自动保持）
+      allowsleep [--gui]         同 nosleep off（恢复正常合盖休眠，装包携带前使用）
       helper install|uninstall|status [--gui]
                                  安装/卸载/查看 root 免密后台服务（仅需授权一次）
       awake on|off|status        开启/关闭/查看防空闲息屏与休眠（无需管理员密码）
@@ -62,8 +64,20 @@ func deliverLight(_ id: CGDirectDisplayID, _ s: LightSetting, hold: Bool) {
     }
 }
 func run(_ f: () throws -> Void) { do { try f(); print("完成 ✅") } catch { fputs("错误: \(error)\n", stderr); exit(1) } }
+func requireOnlineDisplay(_ id: CGDirectDisplayID) {
+    let online = DisplayManager.onlineDisplayIDs()
+    guard online.contains(id) else {
+        let ids = online.map(String.init).joined(separator: ", ")
+        fputs("错误: 找不到在线显示器 ID \(id)（当前在线：\(ids.isEmpty ? "无" : ids)；请运行 displayfocus list 查看）\n", stderr)
+        exit(1)
+    }
+}
 
 let a = Array(CommandLine.arguments.dropFirst())
+if a.isEmpty || a.contains("-h") || a.contains("--help") || a.first == "help" {
+    usage()
+    exit(0)
+}
 switch a.first {
 case "recovery-watchdog":
     guard a.count == 2 else { exit(2) }
@@ -125,6 +139,9 @@ case "headless":
             customSpec = parsed
         }
         do {
+            if alsoNoSleep {
+                try PowerManager.setLidSleepDisabled(true, via: useGUIAuth ? .osascript : .sudoOrPrompt)
+            }
             let ticket = try HeadlessMode.enter(spec: customSpec)
             let vdLabel = ticket.virtualDisplayID.flatMap { DisplayManager.currentMode($0)?.label } ?? ticket.spec.label
             print("✅ 全黑真无头模式已开启")
@@ -132,12 +149,11 @@ case "headless":
             print("   已停用物理屏：\(ticket.disabledPhysicals.count) 台（会话级，重启 Mac 自动取消无头模式）")
             print("   防空闲息屏：已自动开启（适配 RustDesk / 远控）")
             if alsoNoSleep {
-                try PowerManager.setLidSleepDisabled(true, via: useGUIAuth ? .osascript : .sudoOrPrompt)
                 print("   合盖不休眠：已同步开启 (SleepDisabled = 1)")
             } else if !PowerManager.isLidSleepDisabled {
-                print("   提示：当前未开启合盖不休眠；若需合盖继续运行，请运行 nosleep 或 displayfocus nosleep on")
+                print("   提示：当前未开启合盖不休眠；若需合盖继续运行，请运行 displayfocus nosleep on")
             }
-            print("   退出方式：运行 displayfocus headless off（或直接重启 Mac）")
+            print("   退出方式：运行 displayfocus headless off / displayfocus headless-off（或直接重启 Mac）")
         } catch {
             fputs("开启无头模式失败: \(error)\n", stderr)
             exit(1)
@@ -162,6 +178,23 @@ case "headless":
     default:
         usage(); exit(2)
     }
+case "headless-off":
+    guard a.count == 1 else { usage(); exit(2) }
+    do {
+        try HeadlessMode.exit()
+        print("✅ 已退出无头模式，物理屏幕已恢复")
+    } catch {
+        fputs("退出无头模式失败: \(error)\n", stderr)
+        exit(1)
+    }
+case "allowsleep":
+    guard a.dropFirst().allSatisfy({ $0 == "--gui" }) else { usage(); exit(2) }
+    let mode: PowerManager.AuthMode = a.contains("--gui") ? .osascript : .sudoOrPrompt
+    do {
+        try PowerManager.setLidSleepDisabled(false, via: mode)
+        let hs = PrivilegedHelper.status()
+        print("✅ 已恢复正常合盖休眠 (SleepDisabled = 0)\(hs.running ? "（已同步持久化，重启仍保持关闭）" : "")。")
+    } catch { fputs("错误: \(error)\n", stderr); exit(1) }
 case "nosleep":
     let sub = a.count > 1 ? a[1].lowercased() : "status"
     let mode: PowerManager.AuthMode = a.contains("--gui") ? .osascript : .sudoOrPrompt
@@ -174,7 +207,7 @@ case "nosleep":
             if hs.running {
                 print("   持久化守护：已开启（已写入系统配置，关机重启后自动保持，后续切换免输密码）。")
             }
-            print("   注意：装包携带前请运行 allowsleep 或 displayfocus nosleep off。")
+            print("   注意：装包携带前请运行 displayfocus allowsleep 或 displayfocus nosleep off。")
         } catch { fputs("错误: \(error)\n", stderr); exit(1) }
     case "off", "0", "disable":
         do {
@@ -207,8 +240,10 @@ case "awake":
         usage(); exit(2)
     }
 case "confirm-disable":
+    guard a.count == 1 else { usage(); exit(2) }
     run { try DisplayTrial.confirm() }
 case "revert-disable":
+    guard a.count == 1 else { usage(); exit(2) }
     run { try DisplayTrial.revert() }
 case "diagnose":
     for d in DisplaySafety.records() {
@@ -257,13 +292,18 @@ case "hz":
     guard a.count >= 3, let id = UInt32(a[1]), let hz = Double(a[2].lowercased().replacingOccurrences(of: "hz", with: "")) else { usage(); exit(2) }
     run { try DisplayManager.setRefreshRate(display: id, hz: hz, permanent: !a.contains("--session")) }
 case "mirror-off-builtin": run { try DisplayManager.mirrorBuiltinToExternal() }
-case "unmirror": run { try DisplayManager.stopMirroring() }
+case "unmirror":
+    guard a.count == 1 else { usage(); exit(2) }
+    run { try DisplayManager.stopMirroring() }
 case "disable-builtin":
+    guard a.count == 1 else { usage(); exit(2) }
     do {
         try DisplayManager.disableBuiltin()
         print("关闭测试已启动，25 秒未确认将尝试恢复。确认实体外屏与鼠标正常后运行 confirm-disable；立即恢复用 revert-disable。")
     } catch { fputs("关闭测试失败: \(error)\n", stderr); exit(1) }
-case "enable-builtin": run { Store.autoEnabled = false; try DisplayManager.restoreBuiltin() }
+case "enable-builtin":
+    guard a.count == 1 else { usage(); exit(2) }
+    run { Store.autoEnabled = false; try DisplayManager.restoreBuiltin() }
 case "status":
     #if arch(arm64)
     let archName = "Apple Silicon (arm64)"
@@ -346,6 +386,7 @@ case "login":
     }
 case "light":
     guard a.count >= 2, let id = UInt32(a[1]) else { usage(); exit(2) }
+    requireOnlineDisplay(id)
     if a.count >= 3, let v = Int(a[2].replacingOccurrences(of: "%", with: "")) {
         let st = (try? SoftwareLight.update(id, brightness: v, applyNow: false)) ?? SoftwareLight.setting(for: id)
         deliverLight(id, st, hold: a.contains("--hold"))
@@ -354,6 +395,7 @@ case "light":
     }
 case "temp":
     guard a.count >= 2, let id = UInt32(a[1]) else { usage(); exit(2) }
+    requireOnlineDisplay(id)
     if a.count >= 3, !a[2].hasPrefix("--") {
         let v: Int?
         switch a[2].lowercased() {
@@ -370,10 +412,12 @@ case "temp":
     }
 case "scene":
     guard a.count >= 3, let id = UInt32(a[1]), let sc = LightScene(arg: a[2]) else { usage(); exit(2) }
+    requireOnlineDisplay(id)
     let st = (try? SoftwareLight.applyScene(id, sc, applyNow: false)) ?? SoftwareLight.setting(for: id)
     deliverLight(id, st, hold: a.contains("--hold"))
 case "light-reset":
     guard a.count >= 2, let id = UInt32(a[1]) else { usage(); exit(2) }
+    requireOnlineDisplay(id)
     if SoftwareLight.appIsRunning {
         _ = SoftwareLight.reset(id, applyNow: false)
         SoftwareLight.postChanged()

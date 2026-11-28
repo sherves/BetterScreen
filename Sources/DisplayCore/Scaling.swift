@@ -136,7 +136,7 @@ public enum HiDPIOverride {
     /// 写到临时文件，返回路径
     public static func writeTemp(_ id: CGDirectDisplayID, name: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DisplayFocus-DisplayProductID-\(String(vendorProduct(id).product, radix: 16)).plist")
+            .appendingPathComponent("DisplayFocus-DisplayProductID-\(String(vendorProduct(id).product, radix: 16))-\(UUID().uuidString).plist")
         try plistData(id, name: name).write(to: url, options: .atomic)
         return url
     }
@@ -157,8 +157,9 @@ public enum HiDPIOverride {
             }
         }
         let tmp = try writeTemp(id, name: name)
+        defer { try? FileManager.default.removeItem(at: tmp) }
         let dir = dirPath(id), file = filePath(id)
-        let sh = "mkdir -p \(Proc.q(dir)) && cp \(Proc.q(tmp.path)) \(Proc.q(file)) && chown root:wheel \(Proc.q(file)) && chmod 644 \(Proc.q(file))"
+        let sh = "umask 022 && mkdir -p \(Proc.q(dir)) && /usr/bin/install -o root -g wheel -m 0644 \(Proc.q(tmp.path)) \(Proc.q(file)) && rm -f \(Proc.q(tmp.path))"
         try runPrivileged(sh, via: r)
     }
 
@@ -180,7 +181,11 @@ public enum HiDPIOverride {
 
     /// do shell script "..." with administrator privileges
     public static func runPrivileged(_ shell: String, via r: Runner) throws {
-        let esc = shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let esc = shell
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
         let src = "do shell script \"\(esc)\" with administrator privileges"
         switch r {
         case .appleScript:

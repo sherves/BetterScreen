@@ -367,6 +367,20 @@ final class DisplaySafetyTests {
         Store.headlessHotKeyCountdown = 99
         expectEqual(Store.headlessHotKeyCountdown, 30)
     }
+    private func makeHelperTempDir(prefix: String) throws -> (root: URL, sockPath: String) {
+        let base = FileManager.default.temporaryDirectory
+        let candidateDir = base.appendingPathComponent("\(prefix)-\(UUID().uuidString.prefix(8))")
+        let candidateSock = candidateDir.appendingPathComponent("h.sock").path
+        if candidateSock.utf8.count < 100 {
+            try FileManager.default.createDirectory(at: candidateDir, withIntermediateDirectories: true)
+            return (candidateDir, candidateSock)
+        }
+        let minimalDir = base.appendingPathComponent(String(UUID().uuidString.prefix(6)))
+        let minimalSock = minimalDir.appendingPathComponent("s").path
+        try FileManager.default.createDirectory(at: minimalDir, withIntermediateDirectories: true)
+        return (minimalDir, minimalSock)
+    }
+
     func testPrivilegedHelperHexValidationAndDaemonPlist() throws {
         expectTrue(PrivilegedHelper.isValidHexID("20a3"))
         expectTrue(PrivilegedHelper.isValidHexID("107a"))
@@ -377,6 +391,12 @@ final class DisplaySafetyTests {
         expectFalse(PrivilegedHelper.isValidHexID("123456789"))
         expectFalse(PrivilegedHelper.isValidHexID("10/20"))
 
+        // P3 #19: makeSockAddr must reject empty or >=104-byte paths instead of truncating sun_path
+        expectNoThrow(try PrivilegedHelper.makeSockAddr("/var/run/test.sock"))
+        expectNoThrow(try PrivilegedHelper.makeSockAddr(String(repeating: "a", count: 103)))
+        expectThrows(try PrivilegedHelper.makeSockAddr(""))
+        expectThrows(try PrivilegedHelper.makeSockAddr(String(repeating: "a", count: 104)))
+
         let plistData = try PrivilegedHelper.launchDaemonPlistData()
         let obj = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
         expectEqual(obj?["Label"] as? String, PrivilegedHelper.label)
@@ -385,25 +405,38 @@ final class DisplaySafetyTests {
         let args = obj?["ProgramArguments"] as? [String]
         expectEqual(args, [PrivilegedHelper.binaryPath, "privileged-daemon"])
 
-        // Regression check: install script must apply pmset immediately as root and never invoke kickstart -k
-        // (which kills the freshly bootstrapped daemon and triggers a 5-second ThrottleInterval stall).
+        // P0 #1 + 0.8.1 regression checks: install script must never copy plist/config from user-writable temp dirs,
+        // must enforce umask 022, stage + codesign verify + atomic mv -f, apply pmset immediately, and never invoke kickstart -k.
         let installOn = PrivilegedHelper.buildInstallShell(
-            srcBin: "/tmp/bin", tmpPlistPath: "/tmp/a.plist", tmpConfigPath: "/tmp/p.json",
+            srcBin: "/tmp/bin", tmpPlistPath: "/var/folders/evil/a.plist", tmpConfigPath: "/var/folders/evil/p.json",
             overwriteConfig: true, initialLidSleepDisabled: true)
+        expectTrue(installOn.contains("umask 022"))
+        expectTrue(installOn.contains("/Library/PrivilegedHelperTools/.helper.tmp.$$"))
+        expectTrue(installOn.contains("/usr/bin/codesign --verify --strict"))
+        expectTrue(installOn.contains("mv -f"))
+        expectTrue(installOn.contains("/usr/bin/base64 -D"))
+        expectFalse(installOn.contains("/var/folders/"))
+        expectFalse(installOn.contains("a.plist"))
+        expectFalse(installOn.contains("p.json"))
         expectTrue(installOn.contains("/usr/bin/pmset -a disablesleep 1"))
         expectTrue(installOn.contains("/bin/launchctl bootstrap system"))
         expectFalse(installOn.contains("kickstart -k"))
 
-        let installOnly = PrivilegedHelper.buildInstallShell(
-            srcBin: "/tmp/bin", tmpPlistPath: "/tmp/a.plist", tmpConfigPath: "/tmp/p.json",
-            overwriteConfig: false, initialLidSleepDisabled: nil)
-        expectFalse(installOnly.contains("/usr/bin/pmset -a disablesleep"))
-        expectFalse(installOnly.contains("kickstart -k"))
+        let cfgData = try JSONEncoder().encode(PersistentPowerConfig(lidSleepDisabled: false, updatedAt: 1))
+        let installWithHash = PrivilegedHelper.buildInstallShell(
+            srcBin: "/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery",
+            plistData: plistData,
+            configData: cfgData,
+            overwriteConfig: false,
+            initialLidSleepDisabled: nil,
+            expectedSrcSHA256: String(repeating: "a", count: 64)
+        )
+        expectTrue(installWithHash.contains("/usr/bin/shasum -a 256"))
+        expectFalse(installWithHash.contains("/usr/bin/pmset -a disablesleep"))
+        expectFalse(installWithHash.contains("kickstart -k"))
     }
     func testPrivilegedHelperUnixSocketRoundtripAndHiDPI() throws {
-        let root = URL(fileURLWithPath: "/tmp/df-helper-test-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let sockPath = root.appendingPathComponent("helper.sock").path
+        let (root, sockPath) = try makeHelperTempDir(prefix: "df-ipc")
         let cfgPath = root.appendingPathComponent("power.json").path
         let hidpiRoot = root.appendingPathComponent("Overrides").path
 
@@ -462,23 +495,65 @@ final class DisplaySafetyTests {
         stateLock.lock(); let afterOff = mockSleepDisabled; stateLock.unlock()
         expectFalse(afterOff)
 
-        // 5. HiDPI install/remove via socket + path traversal rejection
-        let plist = try PropertyListSerialization.data(
-            fromPropertyList: ["DisplayProductName": "Test27G5"], format: .xml, options: 0)
-        try PrivilegedHelper.installHiDPI(vendorHex: "20a3", productHex: "107a", plistData: plist)
+        // 5. HiDPI install/remove via socket + strict P1 #8 schema & path-traversal rejection
+        let validEntry = Data([0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x08, 0x70, 0x00, 0x00, 0x00, 0x01, 0x00, 0x20, 0x00, 0x00])
+        let validPlist = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "DisplayProductName": "Test27G5",
+                "DisplayVendorID": 0x20a3,
+                "DisplayProductID": 0x107a,
+                "scale-resolutions": [validEntry],
+            ], format: .xml, options: 0)
+        try PrivilegedHelper.installHiDPI(vendorHex: "20a3", productHex: "107a", plistData: validPlist)
         let expectedFile = "\(hidpiRoot)/DisplayVendorID-20a3/DisplayProductID-107a"
         expectTrue(FileManager.default.fileExists(atPath: expectedFile))
+        let writtenObj = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: expectedFile)), format: nil) as? [String: Any]
+        expectEqual(writtenObj?["DisplayProductName"] as? String, "Test27G5")
+        expectEqual(writtenObj?["DisplayVendorID"] as? Int, 0x20a3)
+        expectEqual(writtenObj?["DisplayProductID"] as? Int, 0x107a)
         try PrivilegedHelper.removeHiDPI(vendorHex: "20a3", productHex: "107a")
         expectFalse(FileManager.default.fileExists(atPath: expectedFile))
-        expectThrows(try PrivilegedHelper.installHiDPI(vendorHex: "../bad", productHex: "107a", plistData: plist))
+
+        // Reject path traversal
+        expectThrows(try PrivilegedHelper.installHiDPI(vendorHex: "../bad", productHex: "107a", plistData: validPlist))
+        // Reject incomplete dictionary missing required keys
+        let partialPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["DisplayProductName": "Test27G5"], format: .xml, options: 0)
+        expectThrows(try PrivilegedHelper.installHiDPI(vendorHex: "20a3", productHex: "107a", plistData: partialPlist))
+        // Reject arbitrary extra keys (e.g. IODisplayEDID injection)
+        let injectedPlist = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "DisplayProductName": "Test27G5",
+                "DisplayVendorID": 0x20a3,
+                "DisplayProductID": 0x107a,
+                "scale-resolutions": [validEntry],
+                "IODisplayEDID": Data([1, 2, 3, 4]),
+            ], format: .xml, options: 0)
+        expectThrows(try PrivilegedHelper.installHiDPI(vendorHex: "20a3", productHex: "107a", plistData: injectedPlist))
+        // Reject mismatched DisplayVendorID / DisplayProductID
+        let wrongVendorPlist = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "DisplayProductName": "Test27G5",
+                "DisplayVendorID": 0x9999,
+                "DisplayProductID": 0x107a,
+                "scale-resolutions": [validEntry],
+            ], format: .xml, options: 0)
+        expectThrows(try PrivilegedHelper.installHiDPI(vendorHex: "20a3", productHex: "107a", plistData: wrongVendorPlist))
+        // Reject invalid scale-resolutions byte length (must be 8 or 16 bytes)
+        let badScalePlist = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "DisplayProductName": "Test27G5",
+                "DisplayVendorID": 0x20a3,
+                "DisplayProductID": 0x107a,
+                "scale-resolutions": [Data(count: 12)],
+            ], format: .xml, options: 0)
+        expectThrows(try PrivilegedHelper.installHiDPI(vendorHex: "20a3", productHex: "107a", plistData: badScalePlist))
 
         PrivilegedHelper.requestDaemonStop()
         expectEqual(doneSem.wait(timeout: .now() + 3), .success)
     }
     func testPrivilegedHelperBootEnforcementReappliesPersistedNoSleep() throws {
-        let root = URL(fileURLWithPath: "/tmp/df-helper-boot-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let sockPath = root.appendingPathComponent("helper.sock").path
+        let (root, sockPath) = try makeHelperTempDir(prefix: "df-boot")
         let cfgPath = root.appendingPathComponent("power.json").path
 
         var mockSleepDisabled = false // freshly booted macOS resets SleepDisabled to 0
@@ -527,9 +602,7 @@ final class DisplaySafetyTests {
     }
 
     func testPrivilegedHelperActiveGuardRecoversExternalResetOnlyWhenPersistedTrue() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusGuard-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let sock = "/tmp/df-guard-\(UUID().uuidString.prefix(8)).sock"
+        let (root, sock) = try makeHelperTempDir(prefix: "df-guard")
         let cfg = root.appendingPathComponent("power.json").path
 
         let stateLock = NSLock()
@@ -603,9 +676,7 @@ final class DisplaySafetyTests {
     }
 
     func testPrivilegedHelperKernelEventDrivenGuardZeroPolling() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusEventGuard-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let sock = "/tmp/df-ev-\(UUID().uuidString.prefix(8)).sock"
+        let (root, sock) = try makeHelperTempDir(prefix: "df-ev")
         let cfg = root.appendingPathComponent("power.json").path
         let notifyName = "com.holmes.displayfocus.test.\(UUID().uuidString.prefix(8))"
 
@@ -676,6 +747,269 @@ final class DisplaySafetyTests {
         expectEqual(doneSem.wait(timeout: .now() + 2), .success)
         expectTrue(ProcessInfo.processInfo.systemUptime - stopStart < 1.0)
     }
+
+    func testPrivilegedHelperPasswordlessUninstallSyncCleanup() throws {
+        let (root, sock) = try makeHelperTempDir(prefix: "df-uninst")
+        let cfg = root.appendingPathComponent("power.json").path
+
+        let stateLock = NSLock()
+        var mockSleepDisabled = false
+
+        PrivilegedHelper.socketPathOverride = sock
+        PrivilegedHelper.configPathOverride = cfg
+        PrivilegedHelper.pmsetQueryOverride = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            return mockSleepDisabled
+        }
+        PrivilegedHelper.pmsetApplyOverride = { desired in
+            stateLock.lock(); mockSleepDisabled = desired; stateLock.unlock()
+            return .success(desired)
+        }
+        defer {
+            PrivilegedHelper.requestDaemonStop()
+            PrivilegedHelper.socketPathOverride = nil
+            PrivilegedHelper.configPathOverride = nil
+            PrivilegedHelper.pmsetApplyOverride = nil
+            PrivilegedHelper.pmsetQueryOverride = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let readySem = DispatchSemaphore(value: 0)
+        let doneSem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? PrivilegedHelper.runDaemon(
+                enforceBootConfig: false,
+                guardInterval: 0,
+                powerNotifyNames: [],
+                onReady: { readySem.signal() }
+            )
+            doneSem.signal()
+        }
+        expectEqual(readySem.wait(timeout: .now() + 3), .success)
+
+        try PrivilegedHelper.setLidSleepDisabled(true)
+        expectTrue(FileManager.default.fileExists(atPath: cfg))
+        expectTrue(FileManager.default.fileExists(atPath: sock))
+
+        // Passwordless uninstall IPC must respond ok, synchronously remove config & socket, and stop runDaemon cleanly
+        try PrivilegedHelper.uninstall()
+        expectEqual(doneSem.wait(timeout: .now() + 3), .success)
+        expectFalse(FileManager.default.fileExists(atPath: cfg))
+        expectFalse(FileManager.default.fileExists(atPath: sock))
+    }
+
+    func testPrivilegedHelperPollHupEofRecoveryNoSpin() throws {
+        // Direct drainNonBlocking unit check: EAGAIN -> false, EOF -> true
+        var directPipe: [Int32] = [-1, -1]
+        expectEqual(Darwin.pipe(&directPipe), 0)
+        let flags = Darwin.fcntl(directPipe[0], F_GETFL, 0)
+        _ = Darwin.fcntl(directPipe[0], F_SETFL, flags | O_NONBLOCK)
+        expectFalse(PrivilegedHelper.drainNonBlocking(directPipe[0]))
+        Darwin.close(directPipe[1])
+        expectTrue(PrivilegedHelper.drainNonBlocking(directPipe[0]))
+        Darwin.close(directPipe[0])
+
+        let (root, sock) = try makeHelperTempDir(prefix: "df-hup")
+        let cfg = root.appendingPathComponent("power.json").path
+
+        var pipeFDs: [Int32] = [-1, -1]
+        expectEqual(Darwin.pipe(&pipeFDs), 0)
+        let readFD = pipeFDs[0]
+        let writeFD = pipeFDs[1]
+        var readFDClosed = false
+        var writeFDClosed = false
+
+        let hookLock = NSLock()
+        var registerCalls = 0
+        var canceledTokens: [Int32] = []
+        let canceledSem = DispatchSemaphore(value: 0)
+
+        PrivilegedHelper.socketPathOverride = sock
+        PrivilegedHelper.configPathOverride = cfg
+        PrivilegedHelper.pmsetQueryOverride = { true }
+        PrivilegedHelper.pmsetApplyOverride = { .success($0) }
+        PrivilegedHelper.notifyRegisterOverride = { _ in
+            hookLock.lock(); defer { hookLock.unlock() }
+            registerCalls += 1
+            if registerCalls == 1 {
+                return (token: 42, fd: readFD)
+            }
+            return nil
+        }
+        PrivilegedHelper.notifyCancelOverride = { token in
+            hookLock.lock()
+            canceledTokens.append(token)
+            if token == 42 && !readFDClosed {
+                readFDClosed = true
+                Darwin.close(readFD)
+            }
+            hookLock.unlock()
+            canceledSem.signal()
+        }
+        defer {
+            PrivilegedHelper.requestDaemonStop()
+            PrivilegedHelper.socketPathOverride = nil
+            PrivilegedHelper.configPathOverride = nil
+            PrivilegedHelper.pmsetApplyOverride = nil
+            PrivilegedHelper.pmsetQueryOverride = nil
+            PrivilegedHelper.notifyRegisterOverride = nil
+            PrivilegedHelper.notifyCancelOverride = nil
+            if !writeFDClosed { Darwin.close(writeFD) }
+            if !readFDClosed { Darwin.close(readFD) }
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let readySem = DispatchSemaphore(value: 0)
+        let doneSem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? PrivilegedHelper.runDaemon(
+                enforceBootConfig: false,
+                guardInterval: 0,
+                powerNotifyNames: ["com.holmes.displayfocus.test.hup"],
+                onReady: { readySem.signal() }
+            )
+            doneSem.signal()
+        }
+        expectEqual(readySem.wait(timeout: .now() + 3), .success)
+
+        // Closing the write end produces genuine kernel POLLHUP/EOF on readFD
+        writeFDClosed = true
+        Darwin.close(writeFD)
+
+        expectEqual(canceledSem.wait(timeout: .now() + 2), .success)
+        hookLock.lock()
+        let cancelled = canceledTokens
+        hookLock.unlock()
+        expectEqual(cancelled, [42])
+
+        // Daemon must remain healthy (not spinning or dead) and stop cleanly
+        expectTrue(PrivilegedHelper.ping(timeoutSeconds: 2)?.ok == true)
+        PrivilegedHelper.requestDaemonStop()
+        expectEqual(doneSem.wait(timeout: .now() + 3), .success)
+    }
+
+    func testHeadlessRecoveryFailedStaleAndOrphanedHandoff() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusP0Recovery-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        HeadlessMode.recoveryFolderOverride = root
+        DisplayTrial.recoveryFolderOverride = root
+        defer {
+            HeadlessMode.recoveryFolderOverride = nil
+            DisplayTrial.recoveryFolderOverride = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let beforePanel = panel()
+        let now = Date().timeIntervalSince1970
+
+        // 1. HeadlessMode recoveryFailed must remain recoverable so AutoController/hotkey retry exit instead of re-entering
+        let failedRecoveryTicket = HeadlessTicket(
+            token: "tok-recfail", boot: DisplayTrial.bootIdentity, state: "recoveryFailed",
+            detail: "timeout", hostPID: nil, virtualDisplayID: 8, virtualIdentity: "VIRTUAL-UUID",
+            spec: .defaultFallback, disabledPhysicals: [beforePanel], beforeRecords: [beforePanel],
+            createdAt: now - 5, updatedAt: now - 5
+        )
+        try HeadlessMode.writeTicket(failedRecoveryTicket)
+        expectFalse(HeadlessMode.isActive)
+        expectTrue(HeadlessMode.hasRecoverableTicket)
+        expectEqual(HeadlessMode.recoveryBuiltinRecord?.identity, beforePanel.identity)
+
+        // 2. Stale "starting" / "exiting" detection (dead host > 15s, or any state > 30s)
+        let freshStarting = HeadlessTicket(
+            token: "tok-start-fresh", boot: DisplayTrial.bootIdentity, state: "starting",
+            detail: "booting", hostPID: nil, virtualDisplayID: nil, virtualIdentity: nil,
+            spec: .defaultFallback, disabledPhysicals: [beforePanel], beforeRecords: [beforePanel],
+            createdAt: now - 3, updatedAt: now - 3
+        )
+        expectFalse(HeadlessMode.isTicketStaleStartingOrExiting(freshStarting, hostAlive: false, now: now))
+
+        let staleStarting = HeadlessTicket(
+            token: "tok-start-stale", boot: DisplayTrial.bootIdentity, state: "starting",
+            detail: "crashed", hostPID: nil, virtualDisplayID: nil, virtualIdentity: nil,
+            spec: .defaultFallback, disabledPhysicals: [beforePanel], beforeRecords: [beforePanel],
+            createdAt: now - 20, updatedAt: now - 20
+        )
+        try HeadlessMode.writeTicket(staleStarting)
+        expectTrue(HeadlessMode.hasRecoverableTicket)
+        expectTrue(HeadlessMode.isTicketStaleStartingOrExiting(staleStarting, hostAlive: false, now: now))
+        expectTrue(HeadlessMode.isStaleStartingOrExiting)
+
+        let staleExiting = HeadlessTicket(
+            token: "tok-exit-stale", boot: DisplayTrial.bootIdentity, state: "exiting",
+            detail: "hung", hostPID: nil, virtualDisplayID: 8, virtualIdentity: "VIRTUAL-UUID",
+            spec: .defaultFallback, disabledPhysicals: [beforePanel], beforeRecords: [beforePanel],
+            createdAt: now - 35, updatedAt: now - 35
+        )
+        expectTrue(HeadlessMode.isTicketStaleStartingOrExiting(staleExiting, hostAlive: true, now: now))
+
+        // 3. Orphaned DisplayTrial "handedOff" ticket recovery when HeadlessMode fails
+        let handedOffTrial = DisplayTrial.Ticket(
+            token: "trial-ho", boot: DisplayTrial.bootIdentity, before: [beforePanel, external],
+            builtin: beforePanel.identity, external: external.identity, deadline: 0,
+            changed: true, state: "handedOff", detail: "handoff", automatic: true
+        )
+        expectFalse(DisplayTrial.isRecoverableTicket(handedOffTrial, boot: DisplayTrial.bootIdentity, headlessRecoverable: true, records: { [external] }))
+        expectTrue(DisplayTrial.isRecoverableTicket(handedOffTrial, boot: DisplayTrial.bootIdentity, headlessRecoverable: false, records: { [external] }))
+        expectFalse(DisplayTrial.isRecoverableTicket(handedOffTrial, boot: DisplayTrial.bootIdentity, headlessRecoverable: false, records: { [beforePanel, external] }))
+
+        try JSONEncoder().encode(handedOffTrial).write(to: root.appendingPathComponent("trial.json"), options: .atomic)
+        let failedHeadless = HeadlessTicket(
+            token: "tok-fail", boot: DisplayTrial.bootIdentity, state: "failed",
+            detail: "vd timeout", hostPID: nil, virtualDisplayID: nil, virtualIdentity: nil,
+            spec: .defaultFallback, disabledPhysicals: [], beforeRecords: [beforePanel, external],
+            createdAt: now, updatedAt: now
+        )
+        try HeadlessMode.writeTicket(failedHeadless)
+        expectFalse(HeadlessMode.hasRecoverableTicket)
+        expectTrue(DisplayTrial.isOrphanedHandoff)
+    }
+
+    func testPrivilegedHelperLogCappingAndGuardRateLimiting() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusLogRate-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. In-place log capping preserves inode while truncating oversized log to <= keepBytes
+        let logFile = root.appendingPathComponent("helper.log").path
+        let line = "2026-11-28 DisplayFocusHelper sample log line\n"
+        let bigText = String(repeating: line, count: 4000) + "TAIL-SENTINEL\n"
+        try Data(bigText.utf8).write(to: URL(fileURLWithPath: logFile))
+        var beforeStat = stat()
+        expectEqual(Darwin.lstat(logFile, &beforeStat), 0)
+        expectTrue(beforeStat.st_size > 100_000)
+
+        PrivilegedHelper.capLogFileIfNeeded(at: logFile, maxBytes: 100_000, keepBytes: 4_096)
+        var afterStat = stat()
+        expectEqual(Darwin.lstat(logFile, &afterStat), 0)
+        expectEqual(afterStat.st_ino, beforeStat.st_ino)
+        expectTrue(afterStat.st_size <= 4_096 && afterStat.st_size > 0)
+        let cappedText = try String(contentsOfFile: logFile, encoding: .utf8)
+        expectTrue(cappedText.hasSuffix("TAIL-SENTINEL\n"))
+
+        // 2. Guard rate limiting caps pmset reassertions at guardMaxReassertsPerWindow per 60s window
+        let cfg = root.appendingPathComponent("power.json").path
+        var applyCount = 0
+        PrivilegedHelper.configPathOverride = cfg
+        PrivilegedHelper.pmsetQueryOverride = { false }
+        PrivilegedHelper.pmsetApplyOverride = { desired in
+            applyCount += 1
+            return .success(desired)
+        }
+        defer {
+            PrivilegedHelper.configPathOverride = nil
+            PrivilegedHelper.pmsetQueryOverride = nil
+            PrivilegedHelper.pmsetApplyOverride = nil
+        }
+        // Reset guard counters cleanly via processRequest("set_lid_sleep_disabled", false -> true)
+        _ = PrivilegedHelper.processRequest(HelperRequest(action: "set_lid_sleep_disabled", disabled: false))
+        _ = PrivilegedHelper.processRequest(HelperRequest(action: "set_lid_sleep_disabled", disabled: true))
+        applyCount = 0
+
+        for _ in 0..<10 {
+            PrivilegedHelper.guardPersistedLidSleepIfNeeded(bypassCoalesce: true)
+        }
+        expectEqual(applyCount, PrivilegedHelper.guardMaxReassertsPerWindow)
+    }
 }
 
 func expectThrows<T>(_ body: @autoclosure () throws -> T) {
@@ -732,13 +1066,17 @@ struct RunSafetyChecks {
         try checks.testPrivilegedHelperBootEnforcementReappliesPersistedNoSleep()
         try checks.testPrivilegedHelperActiveGuardRecoversExternalResetOnlyWhenPersistedTrue()
         try checks.testPrivilegedHelperKernelEventDrivenGuardZeroPolling()
+        try checks.testPrivilegedHelperPasswordlessUninstallSyncCleanup()
+        try checks.testPrivilegedHelperPollHupEofRecoveryNoSpin()
+        try checks.testHeadlessRecoveryFailedStaleAndOrphanedHandoff()
+        try checks.testPrivilegedHelperLogCappingAndGuardRateLimiting()
         let live = DisplaySafety.records()
         expectTrue(UUID(uuidString: DisplayTrial.bootIdentity) != nil)
         expectFalse(live.contains { $0.identity == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" })
         expectTrue(live.allSatisfy { CGDisplayVendorNumber($0.id) != UInt32.max && CGDisplayModelNumber($0.id) != UInt32.max })
         try checkIndependentWatchdog()
         try checkConfirmedMonitor()
-        print("PASS: 33 display automation, headless, power, hotkey & event-driven helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
+        print("PASS: 37 display automation, headless, power, hotkey & hardened helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
     }
 }
 

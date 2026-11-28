@@ -5,27 +5,134 @@ import DisplayCore
 
 // MARK: - 快捷键录制控件（应用内点击后按任意组合键即可设置）
 
+@MainActor
+private final class HotKeyRecorderController: ObservableObject {
+    @Published private(set) var isRecording = false
+    private nonisolated(unsafe) var monitor: Any?
+    private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var pausedGlobalHotKey = false
+    private var onRecord: ((HotKeyShortcut) -> Void)?
+    private var onInvalid: ((String) -> Void)?
+
+    func startRecording(
+        onRecord: @escaping (HotKeyShortcut) -> Void,
+        onInvalid: @escaping (String) -> Void
+    ) {
+        stopRecording()
+        self.onRecord = onRecord
+        self.onInvalid = onInvalid
+        isRecording = true
+        pausedGlobalHotKey = true
+        GlobalHotKeyManager.shared.setPaused(true)
+        NSApp.activate(ignoringOtherApps: true)
+
+        let nc = NotificationCenter.default
+        let targetWindow = NSApp.keyWindow
+        observers.append(
+            nc.addObserver(forName: NSWindow.didResignKeyNotification, object: targetWindow, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.stopRecording() }
+            }
+        )
+        observers.append(
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: targetWindow, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.stopRecording() }
+            }
+        )
+        observers.append(
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: targetWindow, queue: .main) { [weak self] note in
+                let win = note.object as? NSWindow
+                Task { @MainActor [weak self] in
+                    if let win, !win.isVisible || !win.occlusionState.contains(.visible) {
+                        self?.stopRecording()
+                    }
+                }
+            }
+        )
+        observers.append(
+            nc.addObserver(forName: NSApplication.didResignActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.stopRecording() }
+            }
+        )
+
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            let code = UInt32(event.keyCode)
+            let mods = HotKeyShortcut.carbonModifiers(from: event.modifierFlags)
+            if code == UInt32(kVK_Escape) && mods == 0 {
+                self.stopRecording()
+                return nil
+            }
+            if HotKeyShortcut.isModifierOnlyKey(code) {
+                return nil
+            }
+            let candidate = HotKeyShortcut(keyCode: code, modifiers: mods)
+            if candidate.isValid {
+                let recordHandler = self.onRecord
+                self.stopRecording()
+                recordHandler?(candidate)
+            } else {
+                self.onInvalid?("请搭配 ⌘ / ⌥ / ⌃ 修饰键（或使用 F1–F12 功能键）")
+            }
+            return nil
+        }
+    }
+
+    func stopRecording() {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+        if !observers.isEmpty {
+            let nc = NotificationCenter.default
+            for token in observers {
+                nc.removeObserver(token)
+            }
+            observers.removeAll()
+        }
+        onRecord = nil
+        onInvalid = nil
+        if isRecording || pausedGlobalHotKey {
+            isRecording = false
+            pausedGlobalHotKey = false
+            GlobalHotKeyManager.shared.setPaused(false)
+        }
+    }
+
+    deinit {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+        }
+        for token in observers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        if pausedGlobalHotKey {
+            Task { @MainActor in
+                GlobalHotKeyManager.shared.setPaused(false)
+            }
+        }
+    }
+}
+
 struct HotKeyRecorderView: View {
     let shortcut: HotKeyShortcut?
     let onRecord: (HotKeyShortcut) -> Void
     let onInvalid: (String) -> Void
 
-    @State private var isRecording = false
-    @State private var monitor: Any?
+    @StateObject private var controller = HotKeyRecorderController()
 
     var body: some View {
         Button {
-            if isRecording {
-                stopRecording()
+            if controller.isRecording {
+                controller.stopRecording()
             } else {
-                startRecording()
+                controller.startRecording(onRecord: onRecord, onInvalid: onInvalid)
             }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: isRecording ? "record.circle" : "keyboard")
+                Image(systemName: controller.isRecording ? "record.circle" : "keyboard")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(isRecording ? .white : Theme.accent)
-                if isRecording {
+                    .foregroundColor(controller.isRecording ? .white : Theme.accent)
+                if controller.isRecording {
                     Text("请按下新快捷键…（Esc 取消）")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.white)
@@ -53,52 +160,16 @@ struct HotKeyRecorderView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(isRecording ? Theme.accent : Theme.subtleFill)
+                    .fill(controller.isRecording ? Theme.accent : Theme.subtleFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(isRecording ? Theme.accent : Theme.cardStroke, lineWidth: 1)
+                    .strokeBorder(controller.isRecording ? Theme.accent : Theme.cardStroke, lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onDisappear { stopRecording() }
-    }
-
-    private func startRecording() {
-        isRecording = true
-        GlobalHotKeyManager.shared.setPaused(true)
-        NSApp.activate(ignoringOtherApps: true)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let code = UInt32(event.keyCode)
-            let mods = HotKeyShortcut.carbonModifiers(from: event.modifierFlags)
-            if code == UInt32(kVK_Escape) && mods == 0 {
-                stopRecording()
-                return nil
-            }
-            if HotKeyShortcut.isModifierOnlyKey(code) {
-                return nil
-            }
-            let candidate = HotKeyShortcut(keyCode: code, modifiers: mods)
-            if candidate.isValid {
-                stopRecording()
-                onRecord(candidate)
-            } else {
-                onInvalid("请搭配 ⌘ / ⌥ / ⌃ 修饰键（或使用 F1–F12 功能键）")
-            }
-            return nil
-        }
-    }
-
-    private func stopRecording() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
-        }
-        if isRecording {
-            isRecording = false
-            GlobalHotKeyManager.shared.setPaused(false)
-        }
+        .onDisappear { controller.stopRecording() }
     }
 }
 
@@ -150,7 +221,7 @@ private struct HeadlessConfirmContentView: View {
             }
 
             Text(state.targetEnterHeadless
-                 ? "将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏幕（供 RustDesk 远控）。随时可再次按快捷键、运行 headless off 或重启 Mac 恢复。"
+                 ? "将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏幕（供 RustDesk 远控）。随时可再次按快捷键、运行 displayfocus headless off 或重启 Mac 恢复。"
                  : "将优先恢复所有物理屏幕（内建屏及已连外接屏），确认点亮后关闭虚拟显示器。")
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)

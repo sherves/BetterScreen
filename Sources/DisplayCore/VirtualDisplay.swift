@@ -323,7 +323,6 @@ public final class VirtualDisplay {
             return
         }
         guard let target = matchingMode(id: id, spec: spec) else { return }
-        DisplayManager.notifySelfChange()
         try? DisplayManager.configure("设置虚拟屏原生分辨率", permanent: false) { cfg in
             CGConfigureDisplayWithDisplayMode(cfg, id, target, nil)
         }
