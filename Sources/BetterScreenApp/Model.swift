@@ -635,7 +635,7 @@ final class Model: ObservableObject {
     func restartApp() {
         guard !isRestarting else { return }
         isRestarting = true
-        message = "正在重新启动 DisplayFocus…"
+        message = "正在重新启动 BetterScreen…"
         let bundlePath = Bundle.main.bundlePath.hasSuffix(".app") ? Bundle.main.bundlePath : LoginAgent.appPath
         Task { @MainActor in
             await Task.detached(priority: .userInitiated) {

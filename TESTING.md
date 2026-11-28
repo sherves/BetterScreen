@@ -1,5 +1,13 @@
 # Validation and remaining work
 
+## 0.9.0 — 2026-11-28 (BetterScreen Full Rebrand & Legacy Migration)
+
+- Completed end-to-end rebrand to **BetterScreen** (`BetterScreen.app`, `betterscreen`, `BetterScreenRecovery`, `com.betterscreen.app`, `com.betterscreen.helper` protocol `0.9.0`, `BETTERSCREEN_FIXTURES`, `'BSHK'` hotkey signature, `0xB501:0x0001` `"BetterScreen Virtual Display"`, `/Library/Application Support/BetterScreen/power.json`).
+- Expanded `scripts/check.sh` to **39 automated fixture checks** + 2 independent live watchdog processes + regenerated `SOURCE-SHA256.json` manifest verification:
+  - Added #38 verifying live upgrade migration of legacy `trial.json`, `headless.json`, `disabledBuiltinID`, symlink/corrupt rejection, and legacy `0xDF01` virtual-display exclusion.
+  - Added #39 live-executing `PrivilegedHelper.buildConfigMigrationShell()` in isolated temp directories to verify valid legacy `power.json` migration, `plutil` rejection/fallback on malformed & wrong-type configs, and symlink safety across source/destination directories and files.
+- Verified `bash scripts/check.sh`, `bash scripts/build.sh` (SwiftPM release build + strict ad-hoc signature verification on `build/BetterScreen.app`), and `bash scripts/build-swiftc.sh` (standalone `swiftc` fallback build + strict ad-hoc signature verification), plus full-tree grep audit confirming zero unintentional legacy brand identifiers.
+
 ## 0.8.4 — 2026-11-28 (Security, Recovery & Concurrency Hardening Audit)
 
 - Conducted a full adversarial security, concurrency, and macOS systems audit of the v0.8.3 codebase and remediated all 19 P0–P3 findings across the root LaunchDaemon helper, display/headless recovery state machines, SwiftUI/AppKit popover lifecycle, CLI, and source manifest.

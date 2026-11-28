@@ -21,7 +21,7 @@ struct AutomaticRetryState: Codable {
 
 /// Automatic use depends on live displays, never a driver hash or a saved confirmation.
 public enum AutomaticDisplayPolicy {
-    private static let retryKey = "DisplayFocus.automaticRetry.v2"
+    private static let retryKey = "BetterScreen.automaticRetry.v2"
     static func allows(_ records: [DisplayRecord]) -> Bool {
         (try? DisplaySafety.targets(records)) != nil
     }
@@ -37,7 +37,7 @@ public enum AutomaticDisplayPolicy {
     }
     public static func resume() {
         Store.autoEnabled = true
-        for key in [retryKey, "DisplayFocus.autoPauseReason", "DisplayFocus.automaticProfile.v1"] {
+        for key in [retryKey, "BetterScreen.autoPauseReason", "BetterScreen.automaticProfile.v1"] {
             Store.defaults.removeObject(forKey: key)
         }
     }

@@ -221,7 +221,7 @@ private struct HeadlessConfirmContentView: View {
             }
 
             Text(state.targetEnterHeadless
-                 ? "将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏幕（供 RustDesk 远控）。随时可再次按快捷键、运行 displayfocus headless off 或重启 Mac 恢复。"
+                 ? "将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏幕（供 RustDesk 远控）。随时可再次按快捷键、运行 betterscreen headless off 或重启 Mac 恢复。"
                  : "将优先恢复所有物理屏幕（内建屏及已连外接屏），确认点亮后关闭虚拟显示器。")
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)

@@ -138,13 +138,14 @@ public enum VirtualDisplayError: Error, CustomStringConvertible {
 /// 基于 macOS CoreGraphics 私有 CGVirtualDisplay API 的纯软件虚拟屏。
 /// 虚拟屏仅在本对象存活期间存在于 WindowServer 中；进程退出或重启自动消失。
 public final class VirtualDisplay {
-    public static let vendorID: UInt32 = 0xDF01
+    public static let vendorID: UInt32 = 0xB501
     public static let productID: UInt32 = 0x0001
-    public static let serialNumber: UInt32 = 0x44460001
-    public static let displayName = "DisplayFocus Virtual"
+    public static let serialNumber: UInt32 = 0x42530001
+    public static let displayName = "BetterScreen Virtual Display"
+    private static let legacyVendorID: UInt32 = 0xDF01
 
     public static func isManaged(vendor: UInt32?, model: UInt32?) -> Bool {
-        vendor == vendorID && model == productID
+        (vendor == vendorID || vendor == legacyVendorID) && model == productID
     }
 
     public static var isAvailable: Bool {
@@ -223,7 +224,7 @@ public final class VirtualDisplay {
             throw VirtualDisplayError.creationFailed("无法初始化 CGVirtualDisplayDescriptor")
         }
 
-        let q = DispatchQueue(label: "com.holmes.displayfocus.virtualdisplay")
+        let q = DispatchQueue(label: "com.betterscreen.app.virtualdisplay")
         let setObj = unsafeBitCast(base, to: SetObjFn.self)
         let setUInt32 = unsafeBitCast(base, to: SetUInt32Fn.self)
         let setSize = unsafeBitCast(base, to: SetSizeFn.self)

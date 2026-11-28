@@ -136,7 +136,7 @@ public enum HiDPIOverride {
     /// 写到临时文件，返回路径
     public static func writeTemp(_ id: CGDirectDisplayID, name: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DisplayFocus-DisplayProductID-\(String(vendorProduct(id).product, radix: 16))-\(UUID().uuidString).plist")
+            .appendingPathComponent("BetterScreen-DisplayProductID-\(String(vendorProduct(id).product, radix: 16))-\(UUID().uuidString).plist")
         try plistData(id, name: name).write(to: url, options: .atomic)
         return url
     }

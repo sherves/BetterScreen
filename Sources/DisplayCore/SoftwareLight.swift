@@ -61,15 +61,15 @@ public enum SoftwareLight {
         TempPreset(name: "冷", value: 20), TempPreset(name: "标准", value: 50), TempPreset(name: "暖", value: 80),
     ]
     /// CLI → 菜单栏 App 的跨进程通知
-    public static let changedDistributed = Notification.Name("com.holmes.displayfocus.lightChanged")
-    public static let appBundleID = "com.holmes.displayfocus"
+    public static let changedDistributed = Notification.Name("com.betterscreen.lightChanged")
+    public static let appBundleID = "com.betterscreen.app"
 
     struct Ramp { var r: [CGGammaValue], g: [CGGammaValue], b: [CGGammaValue] }
 
     private static let lock = NSLock()
     /// 本进程首次修改前捕获的原始 gamma 表（按稳定的 厂商-型号-序列号 键）
     nonisolated(unsafe) private static var originals: [String: Ramp] = [:]
-    private static let saveQueue = DispatchQueue(label: "com.holmes.displayfocus.lightSave", qos: .utility)
+    private static let saveQueue = DispatchQueue(label: "com.betterscreen.app.lightSave", qos: .utility)
     private static let saveDebounceInterval: TimeInterval = 0.15
     nonisolated(unsafe) private static var pendingSaves: [String: LightSetting] = [:]
     nonisolated(unsafe) private static var pendingSaveWorkItem: DispatchWorkItem?
@@ -142,7 +142,7 @@ public enum SoftwareLight {
     }
 
     // MARK: 持久化（按 厂商-型号-序列号）
-    private static let key = "DisplayFocus.lightSettings"
+    private static let key = "BetterScreen.lightSettings"
     private static func all() -> [String: LightSetting] {
         guard let d = Store.defaults.data(forKey: key),
               let v = try? JSONDecoder().decode([String: LightSetting].self, from: d) else { return [:] }

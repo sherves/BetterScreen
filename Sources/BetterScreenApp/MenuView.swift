@@ -73,7 +73,7 @@ struct MenuView: View {
         HStack(spacing: 12) {
             BrandIcon().frame(width: 46, height: 46)
             VStack(alignment: .leading, spacing: 3) {
-                Text("DisplayFocus").font(.system(size: 18, weight: .bold, design: .rounded))
+                Text("BetterScreen").font(.system(size: 18, weight: .bold, design: .rounded))
                 Text("让目光，专注一屏").font(.system(size: 11)).foregroundColor(.secondary)
             }
             Spacer(minLength: 4)
@@ -124,7 +124,7 @@ struct MenuView: View {
             Circle().fill(m.builtinState == .enabled ? Color.green : Theme.accent).frame(width: 6, height: 6)
             Text(m.statusLine).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
             Spacer()
-            RoundIconButton(systemName: "arrow.clockwise.circle", size: 28, help: "重新启动 DisplayFocus") { m.restartApp() }
+            RoundIconButton(systemName: "arrow.clockwise.circle", size: 28, help: "重新启动 BetterScreen") { m.restartApp() }
         }
     }
 
@@ -201,9 +201,9 @@ struct MenuView: View {
                 }
             }
             Text(m.headlessActive
-                 ? "全黑无头运行中：实体屏已关闭，虚拟屏按原生分辨率输出并保持唤醒；点上方按钮、按快捷键、运行 displayfocus headless off 或重启 Mac 均可恢复。"
+                 ? "全黑无头运行中：实体屏已关闭，虚拟屏按原生分辨率输出并保持唤醒；点上方按钮、按快捷键、运行 betterscreen headless off 或重启 Mac 均可恢复。"
                  : (m.headlessRecoverable
-                    ? "检测到未完成的无头状态（\(m.headlessSummary)）：请点击上方「恢复物理屏幕」、按快捷键、运行 displayfocus headless off 或重启 Mac 恢复实体屏幕。"
+                    ? "检测到未完成的无头状态（\(m.headlessSummary)）：请点击上方「恢复物理屏幕」、按快捷键、运行 betterscreen headless off 或重启 Mac 恢复实体屏幕。"
                     : (m.helperRunning
                        ? (m.helperNeedsUpdate
                           ? "当前管理员后台服务为旧版，建议点上方按钮更新至 \(PrivilegedHelper.protocolVersion)：升级为纯内核事件驱动（0 空闲定时唤醒），毫秒级拦截第三方重置。"
@@ -499,7 +499,7 @@ struct MenuView: View {
                 infoRow("防空闲息屏", m.keepAwakeOn ? "已开启（手动）" : (m.headlessActive ? "已开启（无头联动）" : "未开启"))
                 infoRow("虚拟屏接口", VirtualDisplay.isAvailable ? "可用（CGVirtualDisplay）" : "不可用")
             }
-            Text("终端命令：displayfocus headless on|off · displayfocus nosleep on|off · displayfocus allowsleep · displayfocus helper status")
+            Text("终端命令：betterscreen headless on|off · betterscreen nosleep on|off · betterscreen allowsleep · betterscreen helper status")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Card("最近自动操作", icon: "clock.arrow.circlepath") {

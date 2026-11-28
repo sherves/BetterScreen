@@ -23,7 +23,7 @@ public struct DisplayRecord: Codable, Equatable {
     public var serial: UInt32? = nil
     public var hasUUID: Bool? = nil
 
-    /// DisplayFocus 自己创建的 CGVirtualDisplay 虚拟屏（不能被自动仅外屏误判为物理外接屏）
+    /// BetterScreen 自己创建的 CGVirtualDisplay 虚拟屏（不能被自动仅外屏误判为物理外接屏）
     public var isVirtual: Bool { VirtualDisplay.isManaged(vendor: vendor, model: model) }
     public var usable: Bool { synthetic != true && online && active && !asleep && width > 1 && height > 1 && pixelWidth > 1 && pixelHeight > 1 }
     public func sameMode(as other: DisplayRecord) -> Bool {
@@ -71,18 +71,30 @@ public enum DisplaySafety {
         return String(cString: buf)
     }
 
-    /// Verify PID is alive AND its executable is a DisplayFocus helper/CLI binary, preventing PID-reuse hazards.
-    static func isManagedHelperProcess(_ pid: Int32) -> Bool {
+    /// Verify PID is alive AND its executable is a BetterScreen helper/CLI binary, preventing PID-reuse hazards.
+    static func isManagedHelperProcess(_ pid: Int32, allowLegacy: Bool = false) -> Bool {
         guard pid > 1, kill(pid, 0) == 0, let path = executablePath(pid: pid) else { return false }
-        if path.hasSuffix("/DisplayFocusRecovery") || path.hasSuffix("/displayfocus") {
+        if path.hasSuffix("/BetterScreenRecovery") || path.hasSuffix("/betterscreen") {
             return true
         }
-        #if DISPLAYFOCUS_FIXTURES
+        if allowLegacy && (path.hasSuffix("/DisplayFocusRecovery") || path.hasSuffix("/displayfocus")) {
+            return true
+        }
+        #if BETTERSCREEN_FIXTURES
         if path.hasSuffix("/display-safety-checks") {
             return true
         }
         #endif
         return false
+    }
+
+    static func isRegularFileWithoutSymlink(parentDirs: [URL], file: URL) -> Bool {
+        var st = stat()
+        for dir in parentDirs {
+            guard Darwin.lstat(dir.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+        }
+        guard Darwin.lstat(file.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        return true
     }
 
     public static func allIDs() -> [UInt32] {
@@ -253,17 +265,56 @@ public enum DisplayTrial {
         var detail: String
         var automatic: Bool? = nil // optional so older recovery tickets remain readable
     }
-    #if DISPLAYFOCUS_FIXTURES
+    #if BETTERSCREEN_FIXTURES
     static var recoveryFolderOverride: URL?
+    static var legacyRecoveryFolderOverride: URL?
     #endif
     private static var folder: URL {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let override = recoveryFolderOverride { return override }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/BetterScreen/Recovery")
+    }
+    private static var legacyFolder: URL? {
+        #if BETTERSCREEN_FIXTURES
+        if let override = legacyRecoveryFolderOverride { return override }
+        if recoveryFolderOverride != nil { return nil }
         #endif
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DisplayFocus/Recovery")
     }
     private static var ticketURL: URL { folder.appendingPathComponent("trial.json") }
     private static var lockURL: URL { folder.appendingPathComponent("trial.lock") }
+
+    /// 一次性迁移旧版 DisplayFocus/Recovery/trial.json 及 disabledBuiltinID，防止热升级时正在停用内屏而失联黑屏
+    public static func migrateLegacyIfNeeded() {
+        DisplayManager.migrateLegacyBuiltinIDIfNeeded()
+        guard let legacyDir = legacyFolder else { return }
+        var dstStat = stat()
+        if Darwin.lstat(ticketURL.path, &dstStat) == 0 { return }
+        let legacyTrial = legacyDir.appendingPathComponent("trial.json")
+        let legacyBase = legacyDir.deletingLastPathComponent()
+        guard DisplaySafety.isRegularFileWithoutSymlink(parentDirs: [legacyBase, legacyDir], file: legacyTrial),
+              let data = try? Data(contentsOf: legacyTrial),
+              let ticket = try? JSONDecoder().decode(Ticket.self, from: data) else {
+            return
+        }
+        var migrated = false
+        try? locked {
+            var checkStat = stat()
+            guard Darwin.lstat(ticketURL.path, &checkStat) != 0 else { return }
+            if ticket.boot == bootIdentity {
+                try write(ticket)
+                if DisplayManager.builtinID == nil,
+                   let panel = ticket.before.first(where: { $0.builtin && $0.identity == ticket.builtin }) {
+                    DisplayManager.builtinID = panel.id
+                }
+            }
+            migrated = true
+        }
+        if migrated {
+            _ = Darwin.unlink(legacyTrial.path)
+        }
+    }
     public static var isPending: Bool {
         guard let t = try? read() else { return false }
         return t.boot == bootIdentity && t.state == "armed" && t.automatic != true
@@ -339,8 +390,8 @@ public enum DisplayTrial {
     }
     private static var helper: URL {
         let exe = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        if exe.lastPathComponent == "displayfocus" || exe.lastPathComponent == "DisplayFocusRecovery" { return exe }
-        return exe.deletingLastPathComponent().appendingPathComponent("DisplayFocusRecovery")
+        if exe.lastPathComponent == "betterscreen" || exe.lastPathComponent == "BetterScreenRecovery" { return exe }
+        return exe.deletingLastPathComponent().appendingPathComponent("BetterScreenRecovery")
     }
     @discardableResult
     public static func begin(automatic: Bool = false) throws -> String {
@@ -431,7 +482,7 @@ public enum DisplayTrial {
             t.state = "monitoring"; t.detail = "已保留仅外屏；外屏断开时恢复内屏"
             try write(t)
             DisplayManager.builtinState = .disabled
-            Store.defaults.set(bootIdentity + ":" + t.external, forKey: "DisplayFocus.confirmedDisable")
+            Store.defaults.set(bootIdentity + ":" + t.external, forKey: "BetterScreen.confirmedDisable")
         }
     }
     static func canRememberRestoredTest(_ t: Ticket, boot: String, uptime: TimeInterval) -> Bool {
@@ -489,7 +540,7 @@ public enum DisplayTrial {
                 AutomaticDisplayPolicy.pause("自动关闭暂未完成")
             }
             // Clear any previous authorization before recovery, preventing automatic retry loops.
-            if t.changed { Store.defaults.removeObject(forKey: "DisplayFocus.confirmedDisable") }
+            if t.changed { Store.defaults.removeObject(forKey: "BetterScreen.confirmedDisable") }
             do {
                 if t.changed {
                     // After confirmation, users may have moved windows or changed modes. Restore only

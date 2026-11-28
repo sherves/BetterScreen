@@ -35,7 +35,7 @@ public enum PowerSource: String, Sendable {
 
 /// 管理系统合盖不休眠（pmset SleepDisabled）与电源状态查询
 public enum PowerManager {
-    public static let changedDistributed = Notification.Name("com.holmes.displayfocus.powerChanged")
+    public static let changedDistributed = Notification.Name("com.betterscreen.powerChanged")
 
     public enum AuthMode {
         case appleScript
@@ -254,7 +254,7 @@ public enum KeepAwakeManager {
         lock.lock()
         if want {
             if sharedToken?.isActive != true {
-                sharedToken = AssertionToken(reason: "DisplayFocus KeepAwake")
+                sharedToken = AssertionToken(reason: "BetterScreen KeepAwake")
             }
         } else {
             let old = sharedToken

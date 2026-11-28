@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 @main
-struct DisplayFocusApp: App {
+struct BetterScreenApp: App {
     // 不在 App 根层级使用 @StateObject，避免 Model 后台状态变更触发 MenuBarExtra.label 反复重绘状态栏图标
     private let model = Model.shared
     private static let cachedMenuIcon: NSImage? = {
@@ -18,7 +18,7 @@ struct DisplayFocusApp: App {
             if let image = Self.cachedMenuIcon {
                 Image(nsImage: image)
             } else {
-                Image(systemName: "display").accessibilityLabel("DisplayFocus")
+                Image(systemName: "display").accessibilityLabel("BetterScreen")
             }
         }
             .menuBarExtraStyle(.window)

@@ -64,12 +64,12 @@ final class DisplaySafetyTests {
     }
     func testAutomationNeedsNoSavedProfileOrDriverFingerprint() {
         // This models a clean install or a driver update with an obsolete saved profile.
-        let suite = "DisplayFocus-AutoChecks-" + UUID().uuidString
+        let suite = "BetterScreen-AutoChecks-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         Store.defaultsOverride = defaults
         defer { Store.defaultsOverride = nil; defaults.removePersistentDomain(forName: suite) }
         expectTrue(AutomaticDisplayPolicy.allows([panel(), external]))
-        defaults.set(Data("obsolete driver and profile".utf8), forKey: "DisplayFocus.automaticProfile.v1")
+        defaults.set(Data("obsolete driver and profile".utf8), forKey: "BetterScreen.automaticProfile.v1")
         expectTrue(AutomaticDisplayPolicy.allows([panel(90), panel(200, identity: "new-external", builtin: false, main: true, hz: 60)]))
         expectTrue(AutomaticDisplayPolicy.allows([panel(identity: "new-panel"), external]))
     }
@@ -83,18 +83,18 @@ final class DisplaySafetyTests {
         expectFalse(AutomaticDisplayPolicy.allows([panel(), placeholder]))
     }
     func testStartupResumesLegacyDisabledSettingsAndRemovesConfirmation() {
-        let suite = "DisplayFocus-StartupChecks-" + UUID().uuidString
+        let suite = "BetterScreen-StartupChecks-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         Store.defaultsOverride = defaults
         defer { Store.defaultsOverride = nil; defaults.removePersistentDomain(forName: suite) }
         expectTrue(Store.autoEnabled) // new installs default on
         Store.autoEnabled = false
-        defaults.set("old permanent pause", forKey: "DisplayFocus.autoPauseReason")
-        defaults.set(Data("old profile".utf8), forKey: "DisplayFocus.automaticProfile.v1")
+        defaults.set("old permanent pause", forKey: "BetterScreen.autoPauseReason")
+        defaults.set(Data("old profile".utf8), forKey: "BetterScreen.automaticProfile.v1")
         AutomaticDisplayPolicy.resume()
         expectTrue(Store.autoEnabled)
-        expectTrue(defaults.object(forKey: "DisplayFocus.autoPauseReason") == nil)
-        expectTrue(defaults.object(forKey: "DisplayFocus.automaticProfile.v1") == nil)
+        expectTrue(defaults.object(forKey: "BetterScreen.autoPauseReason") == nil)
+        expectTrue(defaults.object(forKey: "BetterScreen.automaticProfile.v1") == nil)
         AutomaticDisplayPolicy.pause("temporary failure")
         expectTrue(Store.autoEnabled) // errors must never turn the feature off
         expectFalse(AutomaticDisplayPolicy.retryAllowed)
@@ -109,7 +109,7 @@ final class DisplaySafetyTests {
         expectTrue(retry.ready(boot: "B", uptime: 1))
     }
     func testAutomaticTransactionNeverShowsManualConfirmation() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusPendingChecks-" + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenPendingChecks-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         DisplayTrial.recoveryFolderOverride = root
         defer { DisplayTrial.recoveryFolderOverride = nil; try? FileManager.default.removeItem(at: root) }
@@ -249,7 +249,7 @@ final class DisplaySafetyTests {
         expectEqual(savedNotHeadless, [])
     }
     func testRecoverableTicketIncludesRecoveryFailed() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusRecoverableChecks-" + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenRecoverableChecks-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         DisplayTrial.recoveryFolderOverride = root
         defer { DisplayTrial.recoveryFolderOverride = nil; try? FileManager.default.removeItem(at: root) }
@@ -303,6 +303,9 @@ final class DisplaySafetyTests {
         expectTrue(VirtualDisplaySpec.parseCustom("bad-input") == nil)
     }
     func testManagedVirtualDisplayNeverTriggersExternalOnlyAutomation() {
+        expectEqual(VirtualDisplay.vendorID, 0xB501)
+        expectEqual(VirtualDisplay.productID, 0x0001)
+        expectEqual(VirtualDisplay.displayName, "BetterScreen Virtual Display")
         let managedVirtual = DisplayRecord(identity: "VIRTUAL-UUID", id: 8, builtin: false,
             active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
             width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 60,
@@ -318,7 +321,7 @@ final class DisplaySafetyTests {
         expectEqual(ids, [1])
     }
     func testHeadlessTicketExpiresOnRebootAndSupportsBuiltinRecovery() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusHeadlessChecks-" + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenHeadlessChecks-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         HeadlessMode.recoveryFolderOverride = root
         defer { HeadlessMode.recoveryFolderOverride = nil; try? FileManager.default.removeItem(at: root) }
@@ -345,7 +348,7 @@ final class DisplaySafetyTests {
         expectFalse(FileManager.default.fileExists(atPath: HeadlessMode.ticketURL.path))
     }
     func testHotKeyValidationFormattingAndStorePersistence() {
-        let suite = "DisplayFocus-HotKeyChecks-" + UUID().uuidString
+        let suite = "BetterScreen-HotKeyChecks-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         Store.defaultsOverride = defaults
         defer { Store.defaultsOverride = nil; defaults.removePersistentDomain(forName: suite) }
@@ -382,6 +385,8 @@ final class DisplaySafetyTests {
     }
 
     func testPrivilegedHelperHexValidationAndDaemonPlist() throws {
+        expectEqual(PrivilegedHelper.label, "com.betterscreen.helper")
+        expectEqual(PrivilegedHelper.protocolVersion, "0.9.0")
         expectTrue(PrivilegedHelper.isValidHexID("20a3"))
         expectTrue(PrivilegedHelper.isValidHexID("107a"))
         expectTrue(PrivilegedHelper.isValidHexID("610"))
@@ -405,8 +410,9 @@ final class DisplaySafetyTests {
         let args = obj?["ProgramArguments"] as? [String]
         expectEqual(args, [PrivilegedHelper.binaryPath, "privileged-daemon"])
 
-        // P0 #1 + 0.8.1 regression checks: install script must never copy plist/config from user-writable temp dirs,
-        // must enforce umask 022, stage + codesign verify + atomic mv -f, apply pmset immediately, and never invoke kickstart -k.
+        // P0 #1 + 0.8.1 + 0.9.0 regression checks: install script must never copy plist/config from user-writable temp dirs,
+        // must enforce umask 022, stage + codesign verify + atomic mv -f, retire legacy helper & migrate power.json,
+        // apply pmset immediately, never invoke kickstart -k, and pass bash -n syntax validation.
         let installOn = PrivilegedHelper.buildInstallShell(
             srcBin: "/tmp/bin", tmpPlistPath: "/var/folders/evil/a.plist", tmpConfigPath: "/var/folders/evil/p.json",
             overwriteConfig: true, initialLidSleepDisabled: true)
@@ -418,13 +424,18 @@ final class DisplaySafetyTests {
         expectFalse(installOn.contains("/var/folders/"))
         expectFalse(installOn.contains("a.plist"))
         expectFalse(installOn.contains("p.json"))
+        expectTrue(installOn.contains("/bin/launchctl bootout system/\(PrivilegedHelper.legacyLabel)"))
+        expectTrue(installOn.contains(PrivilegedHelper.legacyPlistPath))
+        expectTrue(installOn.contains(PrivilegedHelper.legacyBinaryPath))
+        expectTrue(installOn.contains(PrivilegedHelper.legacySocketPath))
         expectTrue(installOn.contains("/usr/bin/pmset -a disablesleep 1"))
         expectTrue(installOn.contains("/bin/launchctl bootstrap system"))
         expectFalse(installOn.contains("kickstart -k"))
+        expectEqual(Proc.run("/bin/bash", ["-n", "-c", installOn]).status, 0)
 
         let cfgData = try JSONEncoder().encode(PersistentPowerConfig(lidSleepDisabled: false, updatedAt: 1))
         let installWithHash = PrivilegedHelper.buildInstallShell(
-            srcBin: "/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery",
+            srcBin: "/Applications/BetterScreen.app/Contents/MacOS/BetterScreenRecovery",
             plistData: plistData,
             configData: cfgData,
             overwriteConfig: false,
@@ -432,11 +443,16 @@ final class DisplaySafetyTests {
             expectedSrcSHA256: String(repeating: "a", count: 64)
         )
         expectTrue(installWithHash.contains("/usr/bin/shasum -a 256"))
+        expectTrue(installWithHash.contains("if [ -L \(Proc.q(PrivilegedHelper.defaultConfigDir)) ]"))
+        expectTrue(installWithHash.contains("if [ -L \(Proc.q(PrivilegedHelper.defaultConfigPath)) ]"))
+        expectTrue(installWithHash.contains("[ ! -L \(Proc.q(PrivilegedHelper.legacyConfigDir)) ]"))
+        expectTrue(installWithHash.contains("/usr/bin/plutil -extract lidSleepDisabled raw -expect bool"))
         expectFalse(installWithHash.contains("/usr/bin/pmset -a disablesleep"))
         expectFalse(installWithHash.contains("kickstart -k"))
+        expectEqual(Proc.run("/bin/bash", ["-n", "-c", installWithHash]).status, 0)
     }
     func testPrivilegedHelperUnixSocketRoundtripAndHiDPI() throws {
-        let (root, sockPath) = try makeHelperTempDir(prefix: "df-ipc")
+        let (root, sockPath) = try makeHelperTempDir(prefix: "bs-ipc")
         let cfgPath = root.appendingPathComponent("power.json").path
         let hidpiRoot = root.appendingPathComponent("Overrides").path
 
@@ -553,7 +569,7 @@ final class DisplaySafetyTests {
         expectEqual(doneSem.wait(timeout: .now() + 3), .success)
     }
     func testPrivilegedHelperBootEnforcementReappliesPersistedNoSleep() throws {
-        let (root, sockPath) = try makeHelperTempDir(prefix: "df-boot")
+        let (root, sockPath) = try makeHelperTempDir(prefix: "bs-boot")
         let cfgPath = root.appendingPathComponent("power.json").path
 
         var mockSleepDisabled = false // freshly booted macOS resets SleepDisabled to 0
@@ -602,7 +618,7 @@ final class DisplaySafetyTests {
     }
 
     func testPrivilegedHelperActiveGuardRecoversExternalResetOnlyWhenPersistedTrue() throws {
-        let (root, sock) = try makeHelperTempDir(prefix: "df-guard")
+        let (root, sock) = try makeHelperTempDir(prefix: "bs-guard")
         let cfg = root.appendingPathComponent("power.json").path
 
         let stateLock = NSLock()
@@ -676,9 +692,9 @@ final class DisplaySafetyTests {
     }
 
     func testPrivilegedHelperKernelEventDrivenGuardZeroPolling() throws {
-        let (root, sock) = try makeHelperTempDir(prefix: "df-ev")
+        let (root, sock) = try makeHelperTempDir(prefix: "bs-ev")
         let cfg = root.appendingPathComponent("power.json").path
-        let notifyName = "com.holmes.displayfocus.test.\(UUID().uuidString.prefix(8))"
+        let notifyName = "com.betterscreen.test.\(UUID().uuidString.prefix(8))"
 
         let stateLock = NSLock()
         var mockSleepDisabled = false
@@ -749,7 +765,7 @@ final class DisplaySafetyTests {
     }
 
     func testPrivilegedHelperPasswordlessUninstallSyncCleanup() throws {
-        let (root, sock) = try makeHelperTempDir(prefix: "df-uninst")
+        let (root, sock) = try makeHelperTempDir(prefix: "bs-uninst")
         let cfg = root.appendingPathComponent("power.json").path
 
         let stateLock = NSLock()
@@ -809,7 +825,7 @@ final class DisplaySafetyTests {
         expectTrue(PrivilegedHelper.drainNonBlocking(directPipe[0]))
         Darwin.close(directPipe[0])
 
-        let (root, sock) = try makeHelperTempDir(prefix: "df-hup")
+        let (root, sock) = try makeHelperTempDir(prefix: "bs-hup")
         let cfg = root.appendingPathComponent("power.json").path
 
         var pipeFDs: [Int32] = [-1, -1]
@@ -865,7 +881,7 @@ final class DisplaySafetyTests {
             try? PrivilegedHelper.runDaemon(
                 enforceBootConfig: false,
                 guardInterval: 0,
-                powerNotifyNames: ["com.holmes.displayfocus.test.hup"],
+                powerNotifyNames: ["com.betterscreen.test.hup"],
                 onReady: { readySem.signal() }
             )
             doneSem.signal()
@@ -889,7 +905,7 @@ final class DisplaySafetyTests {
     }
 
     func testHeadlessRecoveryFailedStaleAndOrphanedHandoff() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusP0Recovery-" + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenP0Recovery-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         HeadlessMode.recoveryFolderOverride = root
         DisplayTrial.recoveryFolderOverride = root
@@ -965,13 +981,13 @@ final class DisplaySafetyTests {
     }
 
     func testPrivilegedHelperLogCappingAndGuardRateLimiting() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusLogRate-" + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenLogRate-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
         // 1. In-place log capping preserves inode while truncating oversized log to <= keepBytes
         let logFile = root.appendingPathComponent("helper.log").path
-        let line = "2026-11-28 DisplayFocusHelper sample log line\n"
+        let line = "2026-11-28 BetterScreenHelper sample log line\n"
         let bigText = String(repeating: line, count: 4000) + "TAIL-SENTINEL\n"
         try Data(bigText.utf8).write(to: URL(fileURLWithPath: logFile))
         var beforeStat = stat()
@@ -1009,6 +1025,206 @@ final class DisplaySafetyTests {
             PrivilegedHelper.guardPersistedLidSleepIfNeeded(bypassCoalesce: true)
         }
         expectEqual(applyCount, PrivilegedHelper.guardMaxReassertsPerWindow)
+    }
+
+    func testLegacyRecoveryAndHeadlessUpgradeMigration() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenLegacyUpgrade-" + UUID().uuidString)
+        let newDir = root.appendingPathComponent("new-app/Recovery")
+        let legacyBase = root.appendingPathComponent("legacy-app")
+        let legacyDir = legacyBase.appendingPathComponent("Recovery")
+        try FileManager.default.createDirectory(at: newDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+
+        let newSuite = "BetterScreen-MigNew-" + UUID().uuidString
+        let legacySuite = "BetterScreen-MigOld-" + UUID().uuidString
+        let newDefaults = UserDefaults(suiteName: newSuite)!
+        let legacyDefaults = UserDefaults(suiteName: legacySuite)!
+
+        Store.defaultsOverride = newDefaults
+        Store.legacyDefaultsOverride = legacyDefaults
+        DisplayTrial.recoveryFolderOverride = newDir
+        DisplayTrial.legacyRecoveryFolderOverride = legacyDir
+        HeadlessMode.recoveryFolderOverride = newDir
+        HeadlessMode.legacyRecoveryFolderOverride = legacyDir
+        defer {
+            Store.defaultsOverride = nil
+            Store.legacyDefaultsOverride = nil
+            DisplayTrial.recoveryFolderOverride = nil
+            DisplayTrial.legacyRecoveryFolderOverride = nil
+            HeadlessMode.recoveryFolderOverride = nil
+            HeadlessMode.legacyRecoveryFolderOverride = nil
+            newDefaults.removePersistentDomain(forName: newSuite)
+            legacyDefaults.removePersistentDomain(forName: legacySuite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        // 1. Legacy 0xDF01 virtual display remains recognized as managed during live upgrade
+        expectTrue(VirtualDisplay.isManaged(vendor: 0xDF01, model: VirtualDisplay.productID))
+
+        // 2. Migrate legacy disabledBuiltinID + active monitoring trial.json atomically and remove legacy file
+        legacyDefaults.set(NSNumber(value: UInt32(77)), forKey: DisplayManager.legacyIDKey)
+        let beforePanel = DisplayRecord(identity: "00000000-0000-4000-8000-000000000077", id: 77, builtin: true,
+            active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 120,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 12345, hasUUID: true)
+        let legacyTrial = DisplayTrial.Ticket(
+            token: "legacy-tok", boot: DisplayTrial.bootIdentity, before: [beforePanel, external],
+            builtin: beforePanel.identity, external: external.identity, deadline: 0,
+            changed: true, state: "monitoring", detail: "legacy", automatic: true
+        )
+        let legacyTrialURL = legacyDir.appendingPathComponent("trial.json")
+        try JSONEncoder().encode(legacyTrial).write(to: legacyTrialURL, options: .atomic)
+
+        DisplayTrial.migrateLegacyIfNeeded()
+        expectEqual(DisplayManager.builtinID, UInt32(77))
+        expectTrue(DisplayTrial.hasManagedTicket)
+        expectTrue(DisplayTrial.hasRecoverableTicket)
+        expectFalse(DisplayTrial.guardianAlive) // forces BetterScreen to recover & re-arm under BetterScreenRecovery
+        expectEqual(DisplayTrial.recoveryBuiltinRecord?.identity, beforePanel.identity)
+        expectFalse(FileManager.default.fileExists(atPath: legacyTrialURL.path))
+
+        // 3. Reject symlinked legacy trial.json & corrupt JSON
+        try? FileManager.default.removeItem(at: newDir.appendingPathComponent("trial.json"))
+        let outsideFile = root.appendingPathComponent("secret.json")
+        try JSONEncoder().encode(legacyTrial).write(to: outsideFile, options: .atomic)
+        try FileManager.default.createSymbolicLink(at: legacyTrialURL, withDestinationURL: outsideFile)
+        DisplayTrial.migrateLegacyIfNeeded()
+        expectFalse(DisplayTrial.hasManagedTicket)
+        expectTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+        _ = Darwin.unlink(legacyTrialURL.path)
+
+        try Data("{not valid json".utf8).write(to: legacyTrialURL, options: .atomic)
+        DisplayTrial.migrateLegacyIfNeeded()
+        expectFalse(DisplayTrial.hasManagedTicket)
+        _ = Darwin.unlink(legacyTrialURL.path)
+
+        // 4. Migrate legacy headless.json (absorbing hostPID from .ready) and reject symlinked headless.json
+        let legacyHeadless = HeadlessTicket(
+            token: "hl-legacy", boot: DisplayTrial.bootIdentity, state: "active",
+            detail: "legacy-hl", hostPID: nil, virtualDisplayID: 9, virtualIdentity: "LEGACY-VD",
+            spec: .defaultFallback, disabledPhysicals: [beforePanel], beforeRecords: [beforePanel]
+        )
+        let legacyHeadlessURL = legacyDir.appendingPathComponent("headless.json")
+        let legacyReadyURL = legacyDir.appendingPathComponent("headless-hl-legacy.ready")
+        try JSONEncoder().encode(legacyHeadless).write(to: legacyHeadlessURL, options: .atomic)
+        try Data("999999".utf8).write(to: legacyReadyURL, options: .atomic)
+
+        HeadlessMode.migrateLegacyIfNeeded()
+        expectTrue(HeadlessMode.hasRecoverableTicket)
+        expectEqual(HeadlessMode.currentBootTicket?.hostPID, Int32(999999))
+        expectEqual(HeadlessMode.recoveryBuiltinRecord?.identity, beforePanel.identity)
+        expectFalse(FileManager.default.fileExists(atPath: legacyHeadlessURL.path))
+        expectFalse(FileManager.default.fileExists(atPath: legacyReadyURL.path))
+
+        try? FileManager.default.removeItem(at: newDir.appendingPathComponent("headless.json"))
+        try FileManager.default.createSymbolicLink(at: legacyHeadlessURL, withDestinationURL: outsideFile)
+        HeadlessMode.migrateLegacyIfNeeded()
+        expectFalse(HeadlessMode.hasRecoverableTicket)
+    }
+
+    func testPrivilegedHelperLegacyPowerMigrationSecurity() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenPowerMig-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seedFalseB64 = try JSONEncoder().encode(PersistentPowerConfig(lidSleepDisabled: false, updatedAt: 1)).base64EncodedString()
+
+        func runMigrationCase(_ name: String, overwrite: Bool = false, setup: (URL, URL) throws -> Void) throws -> (cfgDir: URL, cfgPath: URL, legacyDir: URL, legacyPath: URL) {
+            let sub = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            let cfgDir = sub.appendingPathComponent("BetterScreen")
+            let cfgPath = cfgDir.appendingPathComponent("power.json")
+            let legacyDir = sub.appendingPathComponent("LegacyDir")
+            let legacyPath = legacyDir.appendingPathComponent("power.json")
+            try setup(cfgDir, legacyDir)
+            let sh = "set -e; umask 022; " + PrivilegedHelper.buildConfigMigrationShell(
+                configDir: cfgDir.path,
+                configPath: cfgPath.path,
+                legacyDir: legacyDir.path,
+                legacyPath: legacyPath.path,
+                configB64: seedFalseB64,
+                overwriteConfig: overwrite,
+                setOwnership: false
+            )
+            let res = Proc.run("/bin/bash", ["-c", sh])
+            expectEqual(res.status, 0)
+            return (cfgDir, cfgPath, legacyDir, legacyPath)
+        }
+
+        // 1. Valid legacy power.json (lidSleepDisabled: true) migrates cleanly & removes legacy file/dir
+        let c1 = try runMigrationCase("valid") { _, legacyDir in
+            try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+            try Data("{\"lidSleepDisabled\":true,\"updatedAt\":42}".utf8).write(to: legacyDir.appendingPathComponent("power.json"))
+        }
+        let d1 = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: c1.cfgPath))
+        expectEqual(d1.lidSleepDisabled, true)
+        expectFalse(FileManager.default.fileExists(atPath: c1.legacyPath.path))
+
+        // 2. Malformed legacy power.json falls back cleanly to seedConfig (false) & removes corrupt legacy file
+        let c2 = try runMigrationCase("malformed") { _, legacyDir in
+            try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+            try Data("{not valid json".utf8).write(to: legacyDir.appendingPathComponent("power.json"))
+        }
+        let d2 = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: c2.cfgPath))
+        expectEqual(d2.lidSleepDisabled, false)
+        expectFalse(FileManager.default.fileExists(atPath: c2.legacyPath.path))
+
+        // 3. Wrong-type lidSleepDisabled ("true" string) rejected by plutil -> falls back to seedConfig (false)
+        let c3 = try runMigrationCase("wrong-type") { _, legacyDir in
+            try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+            try Data("{\"lidSleepDisabled\":\"true\"}".utf8).write(to: legacyDir.appendingPathComponent("power.json"))
+        }
+        let d3 = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: c3.cfgPath))
+        expectEqual(d3.lidSleepDisabled, false)
+        expectFalse(FileManager.default.fileExists(atPath: c3.legacyPath.path))
+
+        // 4. Symlinked legacy power.json is unlinked without copying its target -> falls back to seedConfig (false)
+        let secretTarget = root.appendingPathComponent("secret-true.json")
+        try Data("{\"lidSleepDisabled\":true}".utf8).write(to: secretTarget)
+        let c4 = try runMigrationCase("symlink-legacy-file") { _, legacyDir in
+            try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: legacyDir.appendingPathComponent("power.json"), withDestinationURL: secretTarget)
+        }
+        let d4 = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: c4.cfgPath))
+        expectEqual(d4.lidSleepDisabled, false)
+        expectTrue(FileManager.default.fileExists(atPath: secretTarget.path))
+
+        // 5. Symlinked legacy directory is never traversed or deleted -> falls back to seedConfig (false)
+        let decoyDir = root.appendingPathComponent("decoy-dir")
+        try FileManager.default.createDirectory(at: decoyDir, withIntermediateDirectories: true)
+        let decoyPower = decoyDir.appendingPathComponent("power.json")
+        try Data("{\"lidSleepDisabled\":true}".utf8).write(to: decoyPower)
+        let c5 = try runMigrationCase("symlink-legacy-dir") { _, legacyDir in
+            try FileManager.default.createSymbolicLink(at: legacyDir, withDestinationURL: decoyDir)
+        }
+        let d5 = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: c5.cfgPath))
+        expectEqual(d5.lidSleepDisabled, false)
+        expectTrue(FileManager.default.fileExists(atPath: decoyPower.path))
+
+        // 6. Symlinked destination dir & destination power.json are replaced safely without modifying targets
+        let victimDir = root.appendingPathComponent("victim-dir")
+        try FileManager.default.createDirectory(at: victimDir, withIntermediateDirectories: true)
+        let c6 = try runMigrationCase("symlink-dest-dir") { cfgDir, _ in
+            try FileManager.default.createSymbolicLink(at: cfgDir, withDestinationURL: victimDir)
+        }
+        var dirSt = stat()
+        expectEqual(Darwin.lstat(c6.cfgDir.path, &dirSt), 0)
+        expectEqual(dirSt.st_mode & S_IFMT, S_IFDIR)
+        expectFalse(FileManager.default.fileExists(atPath: victimDir.appendingPathComponent("power.json").path))
+
+        let victimFile = root.appendingPathComponent("victim-file.json")
+        try Data("{\"lidSleepDisabled\":true}".utf8).write(to: victimFile)
+        let c7 = try runMigrationCase("symlink-dest-file") { cfgDir, _ in
+            try FileManager.default.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: cfgDir.appendingPathComponent("power.json"), withDestinationURL: victimFile)
+        }
+        var fileSt = stat()
+        expectEqual(Darwin.lstat(c7.cfgPath.path, &fileSt), 0)
+        expectEqual(fileSt.st_mode & S_IFMT, S_IFREG)
+        let d7 = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: c7.cfgPath))
+        expectEqual(d7.lidSleepDisabled, false)
+        let victimData = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: victimFile))
+        expectEqual(victimData.lidSleepDisabled, true)
     }
 }
 
@@ -1070,18 +1286,20 @@ struct RunSafetyChecks {
         try checks.testPrivilegedHelperPollHupEofRecoveryNoSpin()
         try checks.testHeadlessRecoveryFailedStaleAndOrphanedHandoff()
         try checks.testPrivilegedHelperLogCappingAndGuardRateLimiting()
+        try checks.testLegacyRecoveryAndHeadlessUpgradeMigration()
+        try checks.testPrivilegedHelperLegacyPowerMigrationSecurity()
         let live = DisplaySafety.records()
         expectTrue(UUID(uuidString: DisplayTrial.bootIdentity) != nil)
         expectFalse(live.contains { $0.identity == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" })
         expectTrue(live.allSatisfy { CGDisplayVendorNumber($0.id) != UInt32.max && CGDisplayModelNumber($0.id) != UInt32.max })
         try checkIndependentWatchdog()
         try checkConfirmedMonitor()
-        print("PASS: 37 display automation, headless, power, hotkey & hardened helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
+        print("PASS: 39 display automation, headless, power, hotkey, migration & hardened helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
     }
 }
 
 func checkConfirmedMonitor() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusMonitorChecks-" + UUID().uuidString)
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenMonitorChecks-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     guard let screen = DisplaySafety.records().first(where: { $0.usable && $0.mirror == 0 }) else {
@@ -1123,7 +1341,7 @@ func checkConfirmedMonitor() throws {
 
 func checkIndependentWatchdog() throws {
     // changed=false is essential: this fixture MUST NEVER execute a display configuration transaction.
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusChecks-" + UUID().uuidString)
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenChecks-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     guard let screen = DisplaySafety.records().first(where: { $0.usable && $0.mirror == 0 }) else {

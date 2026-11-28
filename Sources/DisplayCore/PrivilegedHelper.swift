@@ -91,13 +91,13 @@ struct HelperResponse: Codable {
 }
 
 /// 以系统 root LaunchDaemon 运行的受限免密后台服务：
-/// 1. 开机自动读取 /Library/Application Support/DisplayFocus/power.json 并重新应用「合盖不休眠」，关机重启不失效；
+/// 1. 开机自动读取 /Library/Application Support/BetterScreen/power.json 并重新应用「合盖不休眠」，关机重启不失效；
 /// 2. 纯内核事件驱动防覆盖守护：通过 Darwin notify(3) 监听 powerd 偏好变更与供电切换，阻塞式 poll(-1) 实现 0 空闲定时唤醒，毫秒级拦截第三方重置；
 /// 3. 通过本地 Unix Domain Socket（root:admin 0660 + getpeereid 校验）响应白名单特权操作，免除重复输入密码；
 /// 4. 不提供任意 shell 执行接口，仅支持合盖不休眠开关、状态同步、HiDPI 覆盖文件写入/移除与卸载。
 public enum PrivilegedHelper {
-    public static let label = "com.holmes.displayfocus.helper"
-    public static let protocolVersion = "0.8.4"
+    public static let label = "com.betterscreen.helper"
+    public static let protocolVersion = "0.9.0"
     public static let defaultPowerNotifyNames = [
         "com.apple.system.powermanagement.prefschange",
         "com.apple.system.powermanagement.poweradapter",
@@ -105,11 +105,18 @@ public enum PrivilegedHelper {
     public static let binaryPath = "/Library/PrivilegedHelperTools/\(label)"
     public static let plistPath = "/Library/LaunchDaemons/\(label).plist"
     public static let defaultSocketPath = "/var/run/\(label).sock"
-    public static let defaultConfigDir = "/Library/Application Support/DisplayFocus"
+    public static let defaultConfigDir = "/Library/Application Support/BetterScreen"
     public static let defaultConfigPath = "\(defaultConfigDir)/power.json"
     public static let defaultLogPath = "/var/log/\(label).log"
 
-    #if DISPLAYFOCUS_FIXTURES
+    static let legacyLabel = "com.holmes.displayfocus.helper"
+    static let legacyBinaryPath = "/Library/PrivilegedHelperTools/\(legacyLabel)"
+    static let legacyPlistPath = "/Library/LaunchDaemons/\(legacyLabel).plist"
+    static let legacySocketPath = "/var/run/\(legacyLabel).sock"
+    static let legacyConfigDir = "/Library/Application Support/DisplayFocus"
+    static let legacyConfigPath = "\(legacyConfigDir)/power.json"
+
+    #if BETTERSCREEN_FIXTURES
     static var socketPathOverride: String?
     static var configPathOverride: String?
     static var hidpiBaseDirOverride: String?
@@ -120,21 +127,21 @@ public enum PrivilegedHelper {
     #endif
 
     public static var socketPath: String {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let o = socketPathOverride { return o }
         #endif
         return defaultSocketPath
     }
 
     public static var configPath: String {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let o = configPathOverride { return o }
         #endif
         return defaultConfigPath
     }
 
     static var hidpiBaseDir: String {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let o = hidpiBaseDirOverride { return o }
         #endif
         return HiDPIOverride.baseDir
@@ -279,10 +286,10 @@ public enum PrivilegedHelper {
         let fm = FileManager.default
         let exe = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         let candidates: [String] = [
-            exe.lastPathComponent == "DisplayFocusRecovery" || exe.lastPathComponent == "displayfocus"
+            exe.lastPathComponent == "BetterScreenRecovery" || exe.lastPathComponent == "betterscreen"
                 ? exe.path
-                : exe.deletingLastPathComponent().appendingPathComponent("DisplayFocusRecovery").path,
-            "/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery",
+                : exe.deletingLastPathComponent().appendingPathComponent("BetterScreenRecovery").path,
+            "/Applications/BetterScreen.app/Contents/MacOS/BetterScreenRecovery",
         ]
         return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
@@ -290,7 +297,7 @@ public enum PrivilegedHelper {
     /// 一次性管理员授权安装/更新系统 LaunchDaemon（root），并可选初始化/更新持久化「合盖不休眠」状态
     public static func install(initialLidSleepDisabled: Bool? = nil, via mode: PowerManager.AuthMode = .osascript) throws {
         guard let srcBin = sourceBinaryPath() else {
-            throw PrivilegedHelperError.binaryMissing("/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery")
+            throw PrivilegedHelperError.binaryMissing("/Applications/BetterScreen.app/Contents/MacOS/BetterScreenRecovery")
         }
 
         let srcData = try Data(contentsOf: URL(fileURLWithPath: srcBin))
@@ -325,9 +332,67 @@ public enum PrivilegedHelper {
             throw PrivilegedHelperError.installFailed("后台服务已安装但未在 4 秒内响应，请检查 /var/log/\(label).log")
         }
 
-        if let desired = initialLidSleepDisabled, PowerManager.isLidSleepDisabled != desired {
-            try setLidSleepDisabled(desired)
+        if let desired = initialLidSleepDisabled {
+            if PowerManager.isLidSleepDisabled != desired {
+                try setLidSleepDisabled(desired)
+            }
+        } else {
+            _ = try? syncLidSleep()
         }
+    }
+
+    static func buildConfigMigrationShell(
+        configDir: String = defaultConfigDir,
+        configPath: String = defaultConfigPath,
+        legacyDir: String = legacyConfigDir,
+        legacyPath: String = legacyConfigPath,
+        configB64: String,
+        overwriteConfig: Bool,
+        setOwnership: Bool = true
+    ) -> String {
+        let chownDir = setOwnership ? "chown root:wheel \(Proc.q(configDir)); " : ""
+        let chownTmp = setOwnership ? "chown root:wheel \"$TMP_CFG\"; " : ""
+        var lines = [
+            "if [ -L \(Proc.q(configDir)) ]; then rm -f \(Proc.q(configDir)); fi",
+            "mkdir -p \(Proc.q(configDir))",
+            "\(chownDir)chmod 755 \(Proc.q(configDir))",
+            "if [ -L \(Proc.q(configPath)) ]; then rm -f \(Proc.q(configPath)); fi",
+            "TMP_CFG=\(Proc.q(configDir))/.power.json.tmp.$$",
+        ]
+        if overwriteConfig {
+            lines += [
+                "rm -f \"$TMP_CFG\"",
+                "printf '%s' \(Proc.q(configB64)) | /usr/bin/base64 -D > \"$TMP_CFG\"",
+                "\(chownTmp)chmod 644 \"$TMP_CFG\"",
+                "mv -f \"$TMP_CFG\" \(Proc.q(configPath))",
+                "if [ ! -L \(Proc.q(legacyDir)) ] && [ -d \(Proc.q(legacyDir)) ]; then rm -f \(Proc.q(legacyPath)); rmdir \(Proc.q(legacyDir)) 2>/dev/null || true; fi",
+            ]
+        } else {
+            lines.append(
+                "if [ ! -f \(Proc.q(configPath)) ]; then " +
+                "rm -f \"$TMP_CFG\"; " +
+                "MIGRATED=0; CLEAN_LEGACY=0; " +
+                "if [ ! -L \(Proc.q(legacyDir)) ] && [ -d \(Proc.q(legacyDir)) ]; then " +
+                "if [ -L \(Proc.q(legacyPath)) ]; then " +
+                "rm -f \(Proc.q(legacyPath)); rmdir \(Proc.q(legacyDir)) 2>/dev/null || true; " +
+                "elif [ -f \(Proc.q(legacyPath)) ]; then " +
+                "CLEAN_LEGACY=1; cp -f \(Proc.q(legacyPath)) \"$TMP_CFG\"; " +
+                "VAL=$(/usr/bin/plutil -extract lidSleepDisabled raw -expect bool -o - \"$TMP_CFG\" 2>/dev/null) || VAL=\"\"; " +
+                "if [ \"$VAL\" = \"true\" ] || [ \"$VAL\" = \"false\" ]; then " +
+                "printf '{\"lidSleepDisabled\":%s}\\n' \"$VAL\" > \"$TMP_CFG\"; MIGRATED=1; " +
+                "else rm -f \"$TMP_CFG\"; fi; " +
+                "fi; fi; " +
+                "if [ \"$MIGRATED\" != \"1\" ]; then " +
+                "printf '%s' \(Proc.q(configB64)) | /usr/bin/base64 -D > \"$TMP_CFG\"; " +
+                "fi; " +
+                "\(chownTmp)chmod 644 \"$TMP_CFG\"; " +
+                "mv -f \"$TMP_CFG\" \(Proc.q(configPath)); " +
+                "if [ \"$CLEAN_LEGACY\" = \"1\" ]; then " +
+                "rm -f \(Proc.q(legacyPath)); rmdir \(Proc.q(legacyDir)) 2>/dev/null || true; " +
+                "fi; fi"
+            )
+        }
+        return lines.joined(separator: "; ")
     }
 
     static func buildInstallShell(
@@ -343,15 +408,14 @@ public enum PrivilegedHelper {
         var lines = [
             "set -e",
             "umask 022",
+            "if [ -L \(Proc.q(defaultConfigDir)) ]; then rm -f \(Proc.q(defaultConfigDir)); fi",
             "mkdir -p '/Library/PrivilegedHelperTools' \(Proc.q(defaultConfigDir)) '/Library/LaunchDaemons'",
             "chown root:wheel \(Proc.q(defaultConfigDir))",
             "chmod 755 \(Proc.q(defaultConfigDir))",
             "TMP_BIN=\"/Library/PrivilegedHelperTools/.helper.tmp.$$\"",
             "TMP_PLIST=\"/Library/LaunchDaemons/.\(label).plist.tmp.$$\"",
-            "TMP_CFG=\"\(defaultConfigDir)/.power.json.tmp.$$\"",
+            "TMP_CFG=\(Proc.q(defaultConfigDir))/.power.json.tmp.$$",
             "trap 'rm -f \"$TMP_BIN\" \"$TMP_PLIST\" \"$TMP_CFG\"' EXIT",
-            "/bin/launchctl bootout system/\(label) 2>/dev/null || true",
-            "sleep 0.2",
             "rm -f \"$TMP_BIN\"",
             "cp -f \(Proc.q(srcBin)) \"$TMP_BIN\"",
             "xattr -c \"$TMP_BIN\" 2>/dev/null || true",
@@ -363,24 +427,18 @@ public enum PrivilegedHelper {
         }
         lines += [
             "/usr/bin/codesign --verify --strict \"$TMP_BIN\"",
+            "/bin/launchctl bootout system/\(label) 2>/dev/null || true",
+            "/bin/launchctl bootout system/\(legacyLabel) 2>/dev/null || true",
+            "rm -f \(Proc.q(legacyPlistPath)) \(Proc.q(legacyBinaryPath)) \(Proc.q(legacySocketPath))",
+            "sleep 0.2",
             "mv -f \"$TMP_BIN\" \(Proc.q(binaryPath))",
             "rm -f \"$TMP_PLIST\"",
             "printf '%s' \(Proc.q(plistB64)) | /usr/bin/base64 -D > \"$TMP_PLIST\"",
             "chown root:wheel \"$TMP_PLIST\"",
             "chmod 644 \"$TMP_PLIST\"",
             "mv -f \"$TMP_PLIST\" \(Proc.q(plistPath))",
+            buildConfigMigrationShell(configB64: configB64, overwriteConfig: overwriteConfig, setOwnership: true),
         ]
-        if overwriteConfig {
-            lines += [
-                "rm -f \"$TMP_CFG\"",
-                "printf '%s' \(Proc.q(configB64)) | /usr/bin/base64 -D > \"$TMP_CFG\"",
-                "chown root:wheel \"$TMP_CFG\"",
-                "chmod 644 \"$TMP_CFG\"",
-                "mv -f \"$TMP_CFG\" \(Proc.q(defaultConfigPath))",
-            ]
-        } else {
-            lines.append("if [ ! -f \(Proc.q(defaultConfigPath)) ]; then rm -f \"$TMP_CFG\" && printf '%s' \(Proc.q(configB64)) | /usr/bin/base64 -D > \"$TMP_CFG\" && chown root:wheel \"$TMP_CFG\" && chmod 644 \"$TMP_CFG\" && mv -f \"$TMP_CFG\" \(Proc.q(defaultConfigPath)); fi")
-        }
         if let desired = initialLidSleepDisabled {
             lines.append("/usr/bin/pmset -a disablesleep \(desired ? "1" : "0")")
         }
@@ -611,7 +669,7 @@ public enum PrivilegedHelper {
     }
 
     private static func registerNotifySubscription(_ name: String) -> NotifySubscription? {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let reg = notifyRegisterOverride {
             guard let pair = reg(name), pair.fd >= 0 else { return nil }
             setNonBlocking(pair.fd)
@@ -632,7 +690,7 @@ public enum PrivilegedHelper {
     }
 
     private static func cancelNotifySubscription(_ sub: NotifySubscription) {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let cancel = notifyCancelOverride {
             cancel(sub.token)
             return
@@ -948,7 +1006,7 @@ public enum PrivilegedHelper {
         if guardReassertTimestamps.count >= guardMaxReassertsPerWindow {
             guardBackoffUntilUptime = now + guardBackoffDuration
             let ts = ISO8601DateFormatter().string(from: Date())
-            fputs("[\(ts)] DisplayFocusHelper: rate-limited (\(guardMaxReassertsPerWindow) reassertions in \(Int(guardRateWindow))s); backing off for \(Int(guardBackoffDuration))s\n", stderr)
+            fputs("[\(ts)] BetterScreenHelper: rate-limited (\(guardMaxReassertsPerWindow) reassertions in \(Int(guardRateWindow))s); backing off for \(Int(guardBackoffDuration))s\n", stderr)
             fflush(stderr)
             return
         }
@@ -961,15 +1019,15 @@ public enum PrivilegedHelper {
             guardReassertCount += 1
             lastGuardReassertAt = Date().timeIntervalSince1970
             guardReassertTimestamps.append(ProcessInfo.processInfo.systemUptime)
-            fputs("[\(ts)] DisplayFocusHelper: detected external SleepDisabled=0 reset; re-applied SleepDisabled=1 (count=\(guardReassertCount))\n", stderr)
+            fputs("[\(ts)] BetterScreenHelper: detected external SleepDisabled=0 reset; re-applied SleepDisabled=1 (count=\(guardReassertCount))\n", stderr)
             fflush(stderr)
         case .success(false):
             guardReassertTimestamps.append(ProcessInfo.processInfo.systemUptime)
-            fputs("[\(ts)] DisplayFocusHelper: re-applied SleepDisabled=1 after external reset, but readback stayed 0\n", stderr)
+            fputs("[\(ts)] BetterScreenHelper: re-applied SleepDisabled=1 after external reset, but readback stayed 0\n", stderr)
             fflush(stderr)
         case .failure(let err):
             guardReassertTimestamps.append(ProcessInfo.processInfo.systemUptime)
-            fputs("[\(ts)] DisplayFocusHelper: failed to re-apply SleepDisabled=1 after external reset: \(err)\n", stderr)
+            fputs("[\(ts)] BetterScreenHelper: failed to re-apply SleepDisabled=1 after external reset: \(err)\n", stderr)
             fflush(stderr)
         }
     }
@@ -1278,14 +1336,14 @@ public enum PrivilegedHelper {
     }
 
     private static func queryPmsetLidSleepDisabled() -> Bool {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let q = pmsetQueryOverride { return q() }
         #endif
         return PowerManager.isLidSleepDisabled
     }
 
     private static func applyPmsetLidSleepDisabled(_ disabled: Bool) -> Result<Bool, Error> {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let f = pmsetApplyOverride { return f(disabled) }
         #endif
         let value = disabled ? "1" : "0"

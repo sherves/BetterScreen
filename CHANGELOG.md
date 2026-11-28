@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.0 — 2026-11-28
+
+- **Full Rebrand to BetterScreen**:
+  - Rebranded package, menu bar app, recovery helper, and CLI from `MacDisplaySwitch` / `DisplayFocus` to **`BetterScreen`** (`BetterScreen.app`, executable `BetterScreen`, bundled recovery helper `BetterScreenRecovery`, SwiftPM package `BetterScreen` with targets `BetterScreenApp`, `betterscreen`, and `DisplayCore`).
+  - Migrated all system identifiers, notifications, preferences, and hardware markers cleanly to the `BetterScreen` namespace:
+    - Bundle ID & user LaunchAgent: `com.betterscreen.app` (`~/Library/LaunchAgents/com.betterscreen.app.plist`)
+    - Root LaunchDaemon helper: `com.betterscreen.helper` (protocol `0.9.0`), binary `/Library/PrivilegedHelperTools/com.betterscreen.helper`, plist `/Library/LaunchDaemons/com.betterscreen.helper.plist`, Unix socket `/var/run/com.betterscreen.helper.sock`, log `/var/log/com.betterscreen.helper.log` (`BetterScreenHelper:` prefix), persistent power config `/Library/Application Support/BetterScreen/power.json`
+    - User recovery tickets & preferences: `~/Library/Application Support/BetterScreen/Recovery`, UserDefaults suite `com.betterscreen.app` (`BetterScreen.*` keys), distributed notifications `com.betterscreen.{powerChanged,headlessChanged,lightChanged}` & `BetterScreen.stateChanged`
+    - Global hotkey Carbon signature `'BSHK'` (`0x4253484B`), managed virtual display `"BetterScreen Virtual Display"` (`vendor=0xB501, product=0x0001`), IOKit keep-awake assertion reasons `"BetterScreen KeepAwake"` / `"BetterScreen Headless"`, fixture compile flag `BETTERSCREEN_FIXTURES`, and updated `scripts/build.sh`, `scripts/build-swiftc.sh`, `scripts/check.sh`, and `SOURCE-SHA256.json`.
+- **Automatic Legacy `DisplayFocus` Migration**:
+  - `PrivilegedHelper.buildInstallShell()` now unlinks symlinked target config paths/dirs, stages & verifies the new binary first, cleanly retires any legacy `com.holmes.displayfocus.helper` LaunchDaemon before bootstrapping `system/com.betterscreen.helper`, validates legacy `/Library/Application Support/DisplayFocus/power.json` via `plutil` (inside non-symlink directories, re-serializing clean JSON or falling back to `seedConfig` on corrupt/symlinked files), and synchronously calls `syncLidSleep()` after install.
+  - `LoginAgent.enable()` / `ensureEnabled()` migrate any active legacy `DisplayFocus/Recovery/{trial,headless}.json` tickets and `disabledBuiltinID` (with symlink protection) **before** booting out and unlinking legacy `com.holmes.displayfocus` (also detected via `lstat` or `launchctl print`), preventing orphaned disabled-panel black screens during live upgrades; `HeadlessMode.exit()` and `VirtualDisplay.isManaged` also cleanly handle legacy `DisplayFocusRecovery headless-host` / `0xDF01` virtual displays during upgrade teardown.
+- Updated documentation (`README.md`, `DESIGN.md`, `CHANGELOG.md`, `TESTING.md`) for `https://github.com/sherves/BetterScreen` and added 2 new regression test suites covering live legacy recovery/headless upgrade migration and symlink/malformed `power.json` migration security (**39 checks + 2 watchdog fixtures + `SOURCE-SHA256.json` verification**).
+
 ## 0.8.4 — 2026-11-28
 
 - **Security Hardening — Root LaunchDaemon Helper (`com.holmes.displayfocus.helper`, protocol `0.8.4`) & HiDPI Override**:

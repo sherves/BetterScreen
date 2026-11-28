@@ -3,31 +3,39 @@ import CoreGraphics
 
 /// App 与 CLI 共享的偏好设置域
 public enum Store {
-    public static let suite = "com.holmes.displayfocus"
-    #if DISPLAYFOCUS_FIXTURES
+    public static let suite = "com.betterscreen.app"
+    #if BETTERSCREEN_FIXTURES
     static var defaultsOverride: UserDefaults?
+    static var legacyDefaultsOverride: UserDefaults?
     #endif
     public static var defaults: UserDefaults {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let override = defaultsOverride { return override }
         #endif
         return sharedDefaults
     }
+    static var legacyDefaults: UserDefaults? {
+        #if BETTERSCREEN_FIXTURES
+        if let override = legacyDefaultsOverride { return override }
+        if defaultsOverride != nil { return nil }
+        #endif
+        return UserDefaults(suiteName: "com.holmes.displayfocus")
+    }
     nonisolated(unsafe) private static let sharedDefaults: UserDefaults = Bundle.main.bundleIdentifier == suite ? .standard : (UserDefaults(suiteName: suite) ?? .standard)
 
     public static var autoEnabled: Bool {
-        get { (defaults.object(forKey: "DisplayFocus.autoMode") as? Bool) ?? true }
-        set { defaults.set(newValue, forKey: "DisplayFocus.autoMode") }
+        get { (defaults.object(forKey: "BetterScreen.autoMode") as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: "BetterScreen.autoMode") }
     }
 
     public static var keepAwakeEnabled: Bool {
-        get { (defaults.object(forKey: "DisplayFocus.keepAwake") as? Bool) ?? false }
-        set { defaults.set(newValue, forKey: "DisplayFocus.keepAwake") }
+        get { (defaults.object(forKey: "BetterScreen.keepAwake") as? Bool) ?? false }
+        set { defaults.set(newValue, forKey: "BetterScreen.keepAwake") }
     }
 
-    private static let hotKeyKey = "DisplayFocus.headlessHotKey.v1"
-    private static let hotKeyDisabledKey = "DisplayFocus.headlessHotKeyDisabled.v1"
-    private static let hotKeyDelayKey = "DisplayFocus.headlessHotKeyDelay.v1"
+    private static let hotKeyKey = "BetterScreen.headlessHotKey.v1"
+    private static let hotKeyDisabledKey = "BetterScreen.headlessHotKeyDisabled.v1"
+    private static let hotKeyDelayKey = "BetterScreen.headlessHotKeyDelay.v1"
 
     /// 全局无头模式快捷键；默认 ⌃⌥⌘H，用户显式停用后返回 nil
     public static var headlessHotKey: HotKeyShortcut? {
@@ -70,7 +78,7 @@ public struct ModeSpec: Codable, Hashable, Sendable {
 }
 
 public enum ModeMemory {
-    private static let key = "DisplayFocus.savedModes"
+    private static let key = "BetterScreen.savedModes"
 
     public static func displayKey(_ id: CGDirectDisplayID) -> String {
         "\(CGDisplayVendorNumber(id))-\(CGDisplayModelNumber(id))-\(CGDisplaySerialNumber(id))"

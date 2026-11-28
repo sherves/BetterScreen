@@ -7,7 +7,7 @@ import notify
 @MainActor
 public final class AutoController {
     public static let shared = AutoController()
-    public static let changedNotification = Notification.Name("DisplayFocus.stateChanged")
+    public static let changedNotification = Notification.Name("BetterScreen.stateChanged")
     public private(set) var lastMessage = ""
     private var registered = false
     private var reconfigCallbackAvailable = false
@@ -35,6 +35,8 @@ public final class AutoController {
     public func start() {
         guard !registered else { return }
         registered = true
+        DisplayTrial.migrateLegacyIfNeeded()
+        HeadlessMode.migrateLegacyIfNeeded()
         HeadlessMode.cleanupStaleBootTickets()
         HeadlessMode.captureNativeSpecIfAvailable()
         KeepAwakeManager.syncWithPreference()

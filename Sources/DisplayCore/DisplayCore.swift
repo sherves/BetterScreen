@@ -160,11 +160,19 @@ public enum DisplayManager {
     public static var privateDisableAvailable: Bool { enableFn != nil }
 
     // MARK: 兼容旧偏好写入；状态读取以当前活动/镜像关系为准
-    private static let idKey = "DisplayFocus.disabledBuiltinID"
-    private static let stateKey = "DisplayFocus.builtinState"
+    private static let idKey = "BetterScreen.disabledBuiltinID"
+    private static let stateKey = "BetterScreen.builtinState"
     public static var builtinID: CGDirectDisplayID? {
         get { (Store.defaults.object(forKey: idKey) as? NSNumber)?.uint32Value }
         set { if let v = newValue { Store.defaults.set(NSNumber(value: v), forKey: idKey) } else { Store.defaults.removeObject(forKey: idKey) } }
+    }
+    static let legacyIDKey = "DisplayFocus.disabledBuiltinID"
+    static func migrateLegacyBuiltinIDIfNeeded() {
+        guard builtinID == nil else { return }
+        if let num = Store.legacyDefaults?.object(forKey: legacyIDKey) as? NSNumber,
+           num.uint32Value != 0 {
+            builtinID = num.uint32Value
+        }
     }
     @available(*, deprecated, renamed: "builtinID")
     public static var savedDisabledID: CGDirectDisplayID? { builtinState == .disabled ? builtinID : nil }
@@ -193,7 +201,9 @@ public enum DisplayManager {
         _ = try DisplayTrial.begin()
     }
     public static func enableBuiltin() throws {
-        Store.defaults.removeObject(forKey: "DisplayFocus.confirmedDisable")
+        DisplayTrial.migrateLegacyIfNeeded()
+        HeadlessMode.migrateLegacyIfNeeded()
+        Store.defaults.removeObject(forKey: "BetterScreen.confirmedDisable")
         let expectedPanel = DisplayTrial.recoveryBuiltinRecord ?? HeadlessMode.recoveryBuiltinRecord
         let initialRecords = DisplaySafety.records()
         let expected = expectedPanel?.identity ?? DisplayTrial.recoveryBuiltinIdentity ??
@@ -263,6 +273,8 @@ public enum DisplayManager {
         throw SafetyError.refused("20秒内未确认指定内屏恢复；没有使用主屏或临时外屏替代内屏")
     }
     public static func restoreBuiltin() throws {
+        DisplayTrial.migrateLegacyIfNeeded()
+        HeadlessMode.migrateLegacyIfNeeded()
         if HeadlessMode.hasRecoverableTicket { try HeadlessMode.exit(); return }
         if DisplayTrial.hasRecoverableTicket { try DisplayTrial.revert(); return }
         try enableBuiltin()

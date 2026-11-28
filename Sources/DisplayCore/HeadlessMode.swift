@@ -41,16 +41,25 @@ public struct HeadlessTicket: Codable, Equatable {
 /// 2. 以会话级（.forSession）停用所有物理显示器（内建屏 + 外接屏）；
 /// 3. 票据绑定 kern.bootsessionuuid，且虚拟屏与 .forSession 停用均不跨重启，重启 Mac 100% 自动取消无头模式。
 public enum HeadlessMode {
-    public static let changedDistributed = Notification.Name("com.holmes.displayfocus.headlessChanged")
-    private static let nativeSpecKey = "DisplayFocus.nativeBuiltinSpec.v1"
+    public static let changedDistributed = Notification.Name("com.betterscreen.headlessChanged")
+    private static let nativeSpecKey = "BetterScreen.nativeBuiltinSpec.v1"
 
-    #if DISPLAYFOCUS_FIXTURES
+    #if BETTERSCREEN_FIXTURES
     static var recoveryFolderOverride: URL?
+    static var legacyRecoveryFolderOverride: URL?
     #endif
 
     static var folder: URL {
-        #if DISPLAYFOCUS_FIXTURES
+        #if BETTERSCREEN_FIXTURES
         if let override = recoveryFolderOverride { return override }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/BetterScreen/Recovery")
+    }
+    private static var legacyFolder: URL? {
+        #if BETTERSCREEN_FIXTURES
+        if let override = legacyRecoveryFolderOverride { return override }
+        if recoveryFolderOverride != nil { return nil }
         #endif
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/DisplayFocus/Recovery")
@@ -59,10 +68,69 @@ public enum HeadlessMode {
     static var lockURL: URL { folder.appendingPathComponent("headless.lock") }
     static func readyURL(token: String) -> URL { folder.appendingPathComponent("headless-\(token).ready") }
 
+    /// 一次性迁移旧版 DisplayFocus/Recovery/headless.json（防符号链接穿越，保留活跃宿主以便优雅退出）
+    public static func migrateLegacyIfNeeded() {
+        DisplayManager.migrateLegacyBuiltinIDIfNeeded()
+        guard let legacyDir = legacyFolder else { return }
+        var dstStat = stat()
+        if Darwin.lstat(ticketURL.path, &dstStat) == 0 { return }
+        let legacyTicketURL = legacyDir.appendingPathComponent("headless.json")
+        let legacyBase = legacyDir.deletingLastPathComponent()
+        guard DisplaySafety.isRegularFileWithoutSymlink(parentDirs: [legacyBase, legacyDir], file: legacyTicketURL),
+              let data = try? Data(contentsOf: legacyTicketURL),
+              var ticket = try? JSONDecoder().decode(HeadlessTicket.self, from: data) else {
+            return
+        }
+        let legacyReadyURL = legacyDir.appendingPathComponent("headless-\(ticket.token).ready")
+        if ticket.hostPID == nil,
+           DisplaySafety.isRegularFileWithoutSymlink(parentDirs: [legacyBase, legacyDir], file: legacyReadyURL),
+           let text = try? String(contentsOf: legacyReadyURL, encoding: .utf8),
+           let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 {
+            ticket.hostPID = pid
+        }
+        let legacyHostStillRunning = ticket.boot == DisplayTrial.bootIdentity &&
+            ticket.state == "active" &&
+            (ticket.hostPID.map { DisplaySafety.isManagedHelperProcess($0, allowLegacy: true) } ?? false)
+        var migrated = false
+        try? locked {
+            var checkStat = stat()
+            guard Darwin.lstat(ticketURL.path, &checkStat) != 0 else { return }
+            if ticket.boot == DisplayTrial.bootIdentity {
+                try writeTicket(ticket)
+                if DisplayManager.builtinID == nil,
+                   let panel = ticket.disabledPhysicals.first(where: \.builtin) ?? ticket.beforeRecords.first(where: \.builtin) {
+                    DisplayManager.builtinID = panel.id
+                }
+            }
+            migrated = true
+        }
+        if migrated && !legacyHostStillRunning {
+            _ = Darwin.unlink(legacyTicketURL.path)
+            if DisplaySafety.isRegularFileWithoutSymlink(parentDirs: [legacyBase, legacyDir], file: legacyReadyURL) {
+                _ = Darwin.unlink(legacyReadyURL.path)
+            }
+        }
+    }
+
+    private static func cleanupLegacyFilesIfPresent(token: String?) {
+        guard let legacyDir = legacyFolder else { return }
+        let legacyBase = legacyDir.deletingLastPathComponent()
+        let legacyTicketURL = legacyDir.appendingPathComponent("headless.json")
+        if DisplaySafety.isRegularFileWithoutSymlink(parentDirs: [legacyBase, legacyDir], file: legacyTicketURL) {
+            _ = Darwin.unlink(legacyTicketURL.path)
+        }
+        if let token {
+            let legacyReadyURL = legacyDir.appendingPathComponent("headless-\(token).ready")
+            if DisplaySafety.isRegularFileWithoutSymlink(parentDirs: [legacyBase, legacyDir], file: legacyReadyURL) {
+                _ = Darwin.unlink(legacyReadyURL.path)
+            }
+        }
+    }
+
     private static var helper: URL {
         let exe = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        if exe.lastPathComponent == "displayfocus" || exe.lastPathComponent == "DisplayFocusRecovery" { return exe }
-        return exe.deletingLastPathComponent().appendingPathComponent("DisplayFocusRecovery")
+        if exe.lastPathComponent == "betterscreen" || exe.lastPathComponent == "BetterScreenRecovery" { return exe }
+        return exe.deletingLastPathComponent().appendingPathComponent("BetterScreenRecovery")
     }
 
     private static func prepareFolder() throws {
@@ -219,7 +287,7 @@ public enum HeadlessMode {
         guard VirtualDisplay.isAvailable else { throw VirtualDisplayError.apiUnavailable }
         guard DisplayManager.privateDisableAvailable else { throw DisplayError.privateAPIUnavailable }
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-            throw SafetyError.refused("独立后台程序 DisplayFocusRecovery 缺失，无法启动无头模式")
+            throw SafetyError.refused("独立后台程序 BetterScreenRecovery 缺失，无法启动无头模式")
         }
 
         cleanupStaleBootTickets()
@@ -417,6 +485,7 @@ public enum HeadlessMode {
     }
 
     public static func exit() throws {
+        migrateLegacyIfNeeded()
         let ticket = currentBootTicket
         let virtualID = ticket?.virtualDisplayID
         let hostPID: Int32? = ticket.flatMap { t in
@@ -443,7 +512,7 @@ public enum HeadlessMode {
             throw err
         }
 
-        // 第二步：物理屏幕确认回来后，安全关闭虚拟屏后台进程
+        // 第二步：物理屏幕确认回来后，安全关闭虚拟屏后台进程（含旧版 DisplayFocusRecovery 宿主）
         if let t = ticket {
             try? locked {
                 if var cur = try? readTicket(), cur.token == t.token {
@@ -453,13 +522,14 @@ public enum HeadlessMode {
                     try writeTicket(cur)
                 }
             }
-            if let pid = hostPID, DisplaySafety.isManagedHelperProcess(pid) {
+            cleanupLegacyFilesIfPresent(token: t.token)
+            if let pid = hostPID, DisplaySafety.isManagedHelperProcess(pid, allowLegacy: true) {
                 _ = kill(pid, SIGTERM)
                 for _ in 0..<30 {
-                    if !DisplaySafety.isManagedHelperProcess(pid) { break }
+                    if !DisplaySafety.isManagedHelperProcess(pid, allowLegacy: true) { break }
                     Thread.sleep(forTimeInterval: 0.1)
                 }
-                if DisplaySafety.isManagedHelperProcess(pid) {
+                if DisplaySafety.isManagedHelperProcess(pid, allowLegacy: true) {
                     _ = kill(pid, SIGKILL)
                     Thread.sleep(forTimeInterval: 0.2)
                 }
@@ -477,7 +547,7 @@ public enum HeadlessMode {
         postChanged()
     }
 
-    // MARK: - 独立虚拟屏宿主进程（DisplayFocusRecovery headless-host <token>）
+    // MARK: - 独立虚拟屏宿主进程（BetterScreenRecovery headless-host <token>）
 
     private static var hostStopRequested: sig_atomic_t = 0
 
@@ -499,7 +569,7 @@ public enum HeadlessMode {
         }
 
         // 无头模式期间自动持系统防空闲息屏/休眠断言，避免 RustDesk 画面休眠断流
-        let awakeToken = KeepAwakeManager.acquire(reason: "DisplayFocus Headless Mode")
+        let awakeToken = KeepAwakeManager.acquire(reason: "BetterScreen Headless")
         defer { awakeToken.release() }
 
         let virtualDisplay = try VirtualDisplay(spec: initial.spec)

@@ -4,7 +4,7 @@ import DisplayCore
 
 func usage() {
     print("""
-    用法: displayfocus <命令>
+    用法: betterscreen <命令>
       list                       列出所有显示器
       modes <displayID> [--all]  列出指定显示器可用模式
       modes <displayID> --flat   按 modeID 平铺列出（不分组）
@@ -60,7 +60,7 @@ func deliverLight(_ id: CGDirectDisplayID, _ s: LightSetting, hold: Bool) {
         print("已应用，保持中…按 Ctrl-C 结束（结束后系统会还原 gamma）")
         RunLoop.main.run()
     } else {
-        print("提示：菜单栏 App 未运行，CLI 退出后系统会自动还原 gamma。请启动 DisplayFocus.app（会自动套用已保存的设置），或加 --hold。")
+        print("提示：菜单栏 App 未运行，CLI 退出后系统会自动还原 gamma。请启动 BetterScreen.app（会自动套用已保存的设置），或加 --hold。")
     }
 }
 func run(_ f: () throws -> Void) { do { try f(); print("完成 ✅") } catch { fputs("错误: \(error)\n", stderr); exit(1) } }
@@ -68,7 +68,7 @@ func requireOnlineDisplay(_ id: CGDirectDisplayID) {
     let online = DisplayManager.onlineDisplayIDs()
     guard online.contains(id) else {
         let ids = online.map(String.init).joined(separator: ", ")
-        fputs("错误: 找不到在线显示器 ID \(id)（当前在线：\(ids.isEmpty ? "无" : ids)；请运行 displayfocus list 查看）\n", stderr)
+        fputs("错误: 找不到在线显示器 ID \(id)（当前在线：\(ids.isEmpty ? "无" : ids)；请运行 betterscreen list 查看）\n", stderr)
         exit(1)
     }
 }
@@ -110,7 +110,7 @@ case "helper":
         } catch { fputs("错误: \(error)\n", stderr); exit(1) }
     case "status":
         let hs = PrivilegedHelper.status()
-        let verNote = hs.needsUpdate ? "（建议运行 displayfocus helper install 更新至 \(PrivilegedHelper.protocolVersion)）" : ""
+        let verNote = hs.needsUpdate ? "（建议运行 betterscreen helper install 更新至 \(PrivilegedHelper.protocolVersion)）" : ""
         print("管理员免密后台服务：\(hs.running ? "运行中（版本 \(hs.version ?? "未知")）\(verNote)" : (hs.installed ? "已安装（未运行）" : "未安装"))")
         print("持久化配置（\(PrivilegedHelper.configPath)）：\(hs.persistedLidSleepDisabled.map { $0 ? "永久开启合盖不休眠（重启保留 · 防外部覆盖）" : "永久关闭合盖不休眠" } ?? "无")")
         if hs.running && !hs.needsUpdate {
@@ -151,9 +151,9 @@ case "headless":
             if alsoNoSleep {
                 print("   合盖不休眠：已同步开启 (SleepDisabled = 1)")
             } else if !PowerManager.isLidSleepDisabled {
-                print("   提示：当前未开启合盖不休眠；若需合盖继续运行，请运行 displayfocus nosleep on")
+                print("   提示：当前未开启合盖不休眠；若需合盖继续运行，请运行 betterscreen nosleep on")
             }
-            print("   退出方式：运行 displayfocus headless off / displayfocus headless-off（或直接重启 Mac）")
+            print("   退出方式：运行 betterscreen headless off / betterscreen headless-off（或直接重启 Mac）")
         } catch {
             fputs("开启无头模式失败: \(error)\n", stderr)
             exit(1)
@@ -207,7 +207,7 @@ case "nosleep":
             if hs.running {
                 print("   持久化守护：已开启（已写入系统配置，关机重启后自动保持，后续切换免输密码）。")
             }
-            print("   注意：装包携带前请运行 displayfocus allowsleep 或 displayfocus nosleep off。")
+            print("   注意：装包携带前请运行 betterscreen allowsleep 或 betterscreen nosleep off。")
         } catch { fputs("错误: \(error)\n", stderr); exit(1) }
     case "off", "0", "disable":
         do {
@@ -230,7 +230,7 @@ case "awake":
     switch sub {
     case "on", "1":
         KeepAwakeManager.setEnabled(true, applyLocally: false)
-        print("✅ 已开启防空闲息屏/休眠（菜单栏 DisplayFocus.app 生效，无需管理员密码）")
+        print("✅ 已开启防空闲息屏/休眠（菜单栏 BetterScreen.app 生效，无需管理员密码）")
     case "off", "0":
         KeepAwakeManager.setEnabled(false, applyLocally: false)
         print("✅ 已关闭手动防空闲息屏/休眠")
@@ -299,7 +299,7 @@ case "disable-builtin":
     guard a.count == 1 else { usage(); exit(2) }
     do {
         try DisplayManager.disableBuiltin()
-        print("关闭测试已启动，25 秒未确认将尝试恢复。确认实体外屏与鼠标正常后运行 confirm-disable；立即恢复用 revert-disable。")
+        print("关闭测试已启动，25 秒未确认将尝试恢复。确认实体外屏与鼠标正常后运行 betterscreen confirm-disable；立即恢复用 betterscreen revert-disable。")
     } catch { fputs("关闭测试失败: \(error)\n", stderr); exit(1) }
 case "enable-builtin":
     guard a.count == 1 else { usage(); exit(2) }
@@ -323,7 +323,7 @@ case "status":
     let reassertDesc = hs.reassertCount > 0 ? " · 已拦截外部重置 \(hs.reassertCount) 次" : ""
     print("合盖不休眠：\(sleepActive ? "已开启 (SleepDisabled = 1)" : "未开启 (SleepDisabled = 0)") [\(persistDesc)\(reassertDesc)] · 防空闲息屏：\(Store.keepAwakeEnabled ? "开" : "关")")
     let updateHint = hs.needsUpdate ? " · 可更新至 v\(PrivilegedHelper.protocolVersion)" : ""
-    print("管理员后台服务：\(hs.running ? "运行中（免密 · v\(hs.version ?? "?")\(updateHint)）" : (hs.installed ? "已安装（未运行）" : "未安装（运行 displayfocus helper install 开启免密与重启保留）"))")
+    print("管理员后台服务：\(hs.running ? "运行中（免密 · v\(hs.version ?? "?")\(updateHint)）" : (hs.installed ? "已安装（未运行）" : "未安装（运行 betterscreen helper install 开启免密与重启保留）"))")
     print("自动模式：\(Store.autoEnabled ? "开" : "关")")
     print("自动配置：\(AutomaticDisplayPolicy.status)；独立失联监控：\(DisplayTrial.isMonitoring)")
     print("私有 API 符号：\(DisplayManager.privateDisableAvailable ? "可用（SkyLight）" : "不存在")")
@@ -362,7 +362,7 @@ case "scale":
             let isCur = cur.map { $0.width == o.width && $0.height == o.height && $0.hiDPI == o.hiDPI } ?? false
             print("\(isCur ? "*" : " ") \(o.width)x\(o.height)\t\(o.label)  [\(o.tag)]  \(o.ratesLabel)")
         }
-        if !opts.contains(where: { $0.hiDPI }) { print("提示：没有 HiDPI 模式，可运行 displayfocus hidpi \(id) on") }
+        if !opts.contains(where: { $0.hiDPI }) { print("提示：没有 HiDPI 模式，可运行 betterscreen hidpi \(id) on") }
     }
 case "hidpi":
     guard a.count >= 2, let id = UInt32(a[1]) else { usage(); exit(2) }
@@ -371,7 +371,7 @@ case "hidpi":
     case "on":
         print("覆盖文件：\(path)")
         run { try HiDPIOverride.install(id, name: DisplayManager.name(of: id), via: .osascript) }
-        print("请重新插拔显示器或注销/重启后生效，然后运行 displayfocus scale \(id) 查看 HiDPI 选项")
+        print("请重新插拔显示器或注销/重启后生效，然后运行 betterscreen scale \(id) 查看 HiDPI 选项")
     case "off":
         run { try HiDPIOverride.remove(id, via: .osascript) }
         print("已移除 \(path)，重新插拔显示器或注销/重启后生效")

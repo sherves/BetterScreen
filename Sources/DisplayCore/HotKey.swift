@@ -98,7 +98,7 @@ public struct HotKeyShortcut: Codable, Equatable, Hashable, Sendable {
 public final class GlobalHotKeyManager {
     public static let shared = GlobalHotKeyManager()
 
-    private static let signature: OSType = 0x4446484B // 'DFHK'
+    private static let signature: OSType = 0x4253484B // 'BSHK'
     private static let headlessID: UInt32 = 1
 
     private var eventHandler: EventHandlerRef?
