@@ -33,6 +33,26 @@ public enum Store {
         set { defaults.set(newValue, forKey: "BetterScreen.keepAwake") }
     }
 
+    public static var autoCheckUpdates: Bool {
+        get { (defaults.object(forKey: "BetterScreen.autoCheckUpdates") as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: "BetterScreen.autoCheckUpdates") }
+    }
+
+    public static var lastUpdateCheckAt: TimeInterval? {
+        get {
+            guard let num = defaults.object(forKey: "BetterScreen.lastUpdateCheckAt") as? NSNumber else { return nil }
+            let value = num.doubleValue
+            return value.isFinite && value > 0 ? value : nil
+        }
+        set {
+            if let value = newValue, value.isFinite, value > 0 {
+                defaults.set(value, forKey: "BetterScreen.lastUpdateCheckAt")
+            } else {
+                defaults.removeObject(forKey: "BetterScreen.lastUpdateCheckAt")
+            }
+        }
+    }
+
     private static let hotKeyKey = "BetterScreen.headlessHotKey.v1"
     private static let hotKeyDisabledKey = "BetterScreen.headlessHotKeyDisabled.v1"
     private static let hotKeyDelayKey = "BetterScreen.headlessHotKeyDelay.v1"

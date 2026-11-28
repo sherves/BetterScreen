@@ -32,6 +32,7 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 14) {
             header
             tabBar
+            if let release = m.availableUpdate { updateBanner(release) }
             AutoHeightScroll(maxHeight: 440) {
                 VStack(alignment: .leading, spacing: 12) {
                     switch tab {
@@ -226,6 +227,53 @@ struct MenuView: View {
                     .foregroundColor(Theme.accent)
             }
         }
+    }
+
+    private func updateBanner(_ release: ReleaseInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Theme.accent)
+                Text("发现新版本 v\(release.version.description)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.ink)
+                Spacer(minLength: 4)
+                Button("查看详情") { m.openReleaseNotes() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Theme.accent)
+            }
+            if m.isInstallingUpdate {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.accent)
+                    Text(m.updateInstallStage.isEmpty ? "正在更新…" : m.updateInstallStage)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Theme.mutedInk)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("当前 \(m.displayVersion) · SHA-256 与签名校验后原子替换")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.mutedInk)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                PillButton(
+                    title: "立即更新",
+                    icon: "arrow.down.circle",
+                    selected: true,
+                    enabled: m.busyAction == nil && !m.isInstallingUpdate
+                ) { m.installAvailableUpdate() }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.accent.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.accent.opacity(0.32), lineWidth: 1))
     }
 
     private var trialBanner: some View {
@@ -539,12 +587,69 @@ struct MenuView: View {
                 }
             }
         }
+        softwareUpdateCard
         Card("关于", icon: "info.circle") {
             VStack(alignment: .leading, spacing: 4) {
                 infoRow("版本", m.version)
                 infoRow("架构", m.architectureLabel)
                 infoRow("系统", ProcessInfo.processInfo.operatingSystemVersionString)
                 infoRow("关闭内建屏接口", DisplayManager.privateDisableAvailable ? "可用（SkyLight）" : "不可用")
+            }
+        }
+    }
+
+    private var softwareUpdateCard: some View {
+        Card(
+            "软件更新",
+            subtitle: "通过 GitHub Releases 校验 SHA-256 与代码签名后安全替换",
+            icon: "arrow.triangle.2.circlepath",
+            trailing: m.availableUpdate.map { "v\($0.version)" } ?? (m.isCheckingUpdate ? "检查中" : nil)
+        ) {
+            VStack(alignment: .leading, spacing: 6) {
+                infoRow("版本状态", m.displayUpdateStatus)
+            }
+            HStack(spacing: 8) {
+                PillButton(
+                    title: m.autoCheckUpdates ? "启动时自动检查 GitHub 更新：开" : "启动时自动检查 GitHub 更新：关",
+                    icon: m.autoCheckUpdates ? "checkmark.circle.fill" : "circle",
+                    selected: m.autoCheckUpdates
+                ) { m.setAutoCheckUpdates(!m.autoCheckUpdates) }
+            }
+            HStack(spacing: 8) {
+                PillButton(
+                    title: m.isCheckingUpdate ? "正在检查…" : "检查更新",
+                    icon: "arrow.clockwise",
+                    enabled: !m.isCheckingUpdate && !m.isInstallingUpdate
+                ) { m.checkForUpdates(manual: true) }
+                if let release = m.availableUpdate {
+                    PillButton(
+                        title: m.isInstallingUpdate ? "正在更新…" : "一键更新至 v\(release.version)",
+                        icon: "arrow.down.circle",
+                        selected: true,
+                        enabled: m.busyAction == nil && !m.isInstallingUpdate
+                    ) { m.installAvailableUpdate() }
+                }
+            }
+            if m.isInstallingUpdate && !m.updateInstallStage.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.accent)
+                    Text(m.updateInstallStage)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Theme.mutedInk)
+                }
+            }
+            HStack {
+                Text("仅在启动后延迟检查一次，零后台轮询。")
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("发布说明") { m.openReleaseNotes() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Theme.accent)
             }
         }
     }

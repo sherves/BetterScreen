@@ -1,0 +1,2 @@
+90a2599bdba9c4b1936b0b699c380f894eadfb40f836b8e3a7c09ea04407cea9  BetterScreen-0.10.0-macOS-arm64.pkg
+ee0ff36d7ae654ea00f92e4d8ed9a4d2c20e4078c9e748d8eb2c22814bbd5ad2  BetterScreen-0.10.0-macOS-arm64.zip

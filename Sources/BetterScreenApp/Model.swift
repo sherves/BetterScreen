@@ -38,6 +38,12 @@ final class Model: ObservableObject {
     @Published var headlessHotKey: HotKeyShortcut? = nil
     @Published var headlessHotKeyDelay = 5
     @Published var busyAction: String? = nil
+    @Published var autoCheckUpdates = true
+    @Published var availableUpdate: ReleaseInfo? = nil
+    @Published var updateCheckText = ""
+    @Published var isCheckingUpdate = false
+    @Published var isInstallingUpdate = false
+    @Published var updateInstallStage = ""
     private var recoveryTimer: Timer?
     private var tokens: [NSObjectProtocol] = []
     private var isPopoverVisible = false
@@ -83,7 +89,7 @@ final class Model: ObservableObject {
                 if self?.isPopoverVisible == true { self?.refreshPowerState() }
             }
         })
-        // 唤醒后系统会重置 gamma；同时若后台免密服务已启用，校验持久化合盖不休眠状态
+        // 唤醒后系统会重置 gamma；同时若后台免密服务已启用，校验持久化合盖不休眠状态；按 24h 节流自动检查更新
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             tokens.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -93,6 +99,18 @@ final class Model: ObservableObject {
                         PowerManager.syncPersistedIfNeeded()
                     }.value
                     if self?.isPopoverVisible == true { self?.refreshPowerState() }
+                    if name == NSWorkspace.didWakeNotification,
+                       let self,
+                       Store.autoCheckUpdates,
+                       UpdateManager.isWakeRecheckDue() {
+                        Task.detached(priority: .utility) { [weak self] in
+                            try? await Task.sleep(nanoseconds: 5_000_000_000)
+                            await MainActor.run { [weak self] in
+                                guard let self, Store.autoCheckUpdates, UpdateManager.isWakeRecheckDue() else { return }
+                                self.checkForUpdates(manual: false)
+                            }
+                        }
+                    }
                 }
             })
         }
@@ -103,6 +121,15 @@ final class Model: ObservableObject {
                 PowerManager.syncPersistedIfNeeded()
             }.value
             if self?.isPopoverVisible == true { self?.refreshPowerState() }
+        }
+        if Store.autoCheckUpdates {
+            Task.detached(priority: .utility) { [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                await MainActor.run { [weak self] in
+                    guard let self, Store.autoCheckUpdates else { return }
+                    self.checkForUpdates(manual: false)
+                }
+            }
         }
         KeepAwakeManager.syncWithPreference()
         GlobalHotKeyManager.shared.onHeadlessHotKey = { [weak self] in
@@ -186,6 +213,7 @@ final class Model: ObservableObject {
         keepAwakeOn = Store.keepAwakeEnabled
         headlessHotKey = Store.headlessHotKey
         headlessHotKeyDelay = Store.headlessHotKeyCountdown
+        autoCheckUpdates = Store.autoCheckUpdates
     }
 
     private func applyPowerState(_ snap: PowerStateSnapshot) {
@@ -312,6 +340,148 @@ final class Model: ObservableObject {
     }
     var version: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "开发版"
+    }
+    var displayVersion: String {
+        version == "开发版" ? version : "v\(version)"
+    }
+    var displayUpdateStatus: String {
+        if isInstallingUpdate {
+            return updateInstallStage.isEmpty ? "正在更新…" : updateInstallStage
+        }
+        if isCheckingUpdate {
+            return "正在检查更新…"
+        }
+        if !updateCheckText.isEmpty {
+            return updateCheckText
+        }
+        if let release = availableUpdate {
+            return "有新版本 v\(release.version)"
+        }
+        return "当前 \(displayVersion) · 尚未检查"
+    }
+
+    // MARK: 软件更新（GitHub Releases）
+    func setAutoCheckUpdates(_ on: Bool) {
+        Store.autoCheckUpdates = on
+        autoCheckUpdates = Store.autoCheckUpdates
+        message = on ? "已开启启动时自动检查 GitHub 更新" : "已关闭启动时自动检查更新（仍可随时手动检查）"
+    }
+
+    func checkForUpdates(manual: Bool) {
+        guard !isCheckingUpdate, !isInstallingUpdate else { return }
+        isCheckingUpdate = true
+        if manual {
+            updateCheckText = "正在检查 GitHub 最新版本…"
+            message = "正在检查 GitHub 更新…"
+        }
+        let currentVer = UpdateManager.currentAppVersion
+        Task { @MainActor [weak self] in
+            let outcome: Result<UpdateCheckResult, Error> = await Task.detached(priority: manual ? .userInitiated : .utility) {
+                do {
+                    return .success(try await UpdateManager.checkForUpdate(currentVersion: currentVer))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self else { return }
+            self.isCheckingUpdate = false
+            switch outcome {
+            case .success(.upToDate(let current)):
+                Store.lastUpdateCheckAt = Date().timeIntervalSince1970
+                self.availableUpdate = nil
+                self.updateCheckText = "当前 v\(current) · 已是最新"
+                if manual {
+                    self.message = "当前已是最新版本（v\(current)）"
+                }
+            case .success(.updateAvailable(let current, let release)):
+                Store.lastUpdateCheckAt = Date().timeIntervalSince1970
+                self.availableUpdate = release
+                self.updateCheckText = "有新版本 v\(release.version)（当前 v\(current)）"
+                if manual {
+                    self.message = "发现新版本 v\(release.version)，点击「立即更新」即可一键升级"
+                }
+            case .failure(let error):
+                if manual {
+                    self.updateCheckText = "检查失败"
+                    self.message = "检查更新失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func installAvailableUpdate() {
+        guard let release = availableUpdate, !isInstallingUpdate, busyAction == nil else { return }
+        isInstallingUpdate = true
+        busyAction = "update"
+        updateInstallStage = UpdateProgress.downloading.zh
+        message = "正在更新至 v\(release.version)：\(UpdateProgress.downloading.zh)"
+        let onProgress: @Sendable (UpdateProgress) -> Void = { [weak self] stage in
+            Task { @MainActor in
+                guard let self else { return }
+                self.updateInstallStage = stage.zh
+                self.message = "正在更新至 v\(release.version)：\(stage.zh)"
+            }
+        }
+        Task { @MainActor [weak self] in
+            let outcome: Result<UpdateInstallResult, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let result = try await UpdateManager.downloadAndInstall(
+                        release: release,
+                        authMode: .osascript,
+                        callerIsGUIApp: true,
+                        onProgress: onProgress
+                    )
+                    return .success(result)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self else { return }
+            switch outcome {
+            case .success(.replacedPendingRelaunch(let targetAppPath)):
+                self.isRestarting = true
+                self.updateInstallStage = UpdateProgress.installing.zh
+                self.message = "已完成校验与替换，正在重启至 BetterScreen v\(release.version)…"
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                let launchdManaged = await Task.detached(priority: .userInitiated) {
+                    guard LoginAgent.isManagedByLaunchd && targetAppPath == LoginAgent.appPath else {
+                        return false
+                    }
+                    let res = Proc.run("/bin/launchctl", ["kickstart", "-k", "gui/\(getuid())/\(LoginAgent.label)"])
+                    return res.status == 0
+                }.value
+                if !launchdManaged {
+                    await Task.detached(priority: .userInitiated) {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                        proc.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", targetAppPath]
+                        proc.standardInput = FileHandle.nullDevice
+                        proc.standardOutput = FileHandle.nullDevice
+                        proc.standardError = FileHandle.nullDevice
+                        try? proc.run()
+                    }.value
+                    NSApp.terminate(nil)
+                }
+            case .success(.replacedAndRelaunched):
+                self.isInstallingUpdate = false
+                self.busyAction = nil
+                self.updateInstallStage = ""
+                self.availableUpdate = nil
+                self.updateCheckText = "当前 v\(release.version) · 已是最新"
+                self.message = "已更新至 BetterScreen v\(release.version)"
+            case .failure(let error):
+                self.isInstallingUpdate = false
+                self.busyAction = nil
+                self.updateInstallStage = ""
+                self.message = "更新失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func openReleaseNotes() {
+        let url = availableUpdate?.htmlURL ?? UpdateManager.releasesPageURL
+        guard UpdateManager.isAllowedDownloadURL(url) else { return }
+        NSWorkspace.shared.open(url)
     }
     var selectedIsBuiltin: Bool { displays.first { $0.id == selected }?.isBuiltin ?? true }
     var selectedName: String { displays.first { $0.id == selected }?.name ?? "Display" }

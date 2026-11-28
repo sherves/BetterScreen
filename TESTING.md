@@ -1,5 +1,17 @@
 # Validation and remaining work
 
+## 0.10.0 — 2026-11-28 (GitHub Auto-Update, Safe Self-Update & One-Step Installers)
+
+- Expanded `scripts/check.sh` from 39 to **45 automated fixture checks** + 2 independent live watchdog processes + regenerated `SOURCE-SHA256.json` manifest verification:
+  - Added #40 verifying `SemanticVersion` parsing, `Codable` roundtrip, ordering, and malformed-string rejection.
+  - Added #41 verifying `UpdateManager.isAllowedDownloadURL` strict 4-host HTTPS allowlist and rejection of HTTP, evil subdomains, non-443 ports, userinfo, `raw.githubusercontent.com`, and `file://` URLs.
+  - Added #42 verifying `UpdateManager.parseRelease` preferred architecture zip matching, `draft`/`prerelease` skipping, missing-architecture `nil`, and rejection of non-allowlisted `html_url`/asset/`SHA256SUMS.txt` URLs and malformed JSON/tags.
+  - Added #43 verifying `UpdateManager.parseExpectedSHA256` (two-space, `*filename`, missing/short/non-hex/conflicting rejection) and multi-chunk streaming `CryptoKit.SHA256` (`sha256Hex(ofFileAt:)`).
+  - Added #44 verifying hardened Mach-O / Universal Fat `MH_EXECUTE` architecture & slice-bounds validation (`machOArchitectures(at:)` rejecting truncated thin headers, `MH_DYLIB`, out-of-bounds Fat slices, and non-Mach-O files), recursive symlink rejection (`verifyNoSymlinksOrSpecialFiles`), synchronous `Darwin.rename` atomic swap + dangling-symlink target rejection, `privilegedSwapScript` `/bin/sh -n` syntax + root SHA-256 / zero-symlink / dual-`codesign` / `dseditgroup` admin-gating / `ln -sfn` / rollback assertions, and `resolveTargetAppURL`.
+  - Added #45 verifying isolated `Store.autoCheckUpdates` (default `true` + persistence), `Store.lastUpdateCheckAt`, and 24-hour wake recheck throttling (`isWakeRecheckDue`).
+- Verified `bash scripts/check.sh`, `bash scripts/build.sh` (SwiftPM release build, `0.10.0` / `20261128.8`, zero warnings, strict `codesign`), `bash scripts/build-swiftc.sh` (standalone `swiftc` fallback build, zero warnings, strict `codesign`), and `bash scripts/build-pkg.sh` (`build/BetterScreen-0.10.0-macOS-arm64.pkg` + `pkgutil --check-signature` + `pkgutil --expand-full` verifying non-relocatable install, macOS 13.0+ & `arm64` requirements, executable `postinstall`, and strict-signed app payload).
+- Verified `bash -n` on all shell scripts (`scripts/build.sh`, `scripts/build-swiftc.sh`, `scripts/build-pkg.sh`, `scripts/install.sh`), zero-CLT stock-macOS binary audit on `scripts/install.sh` and `UpdateManager.swift`, and `MenuView.swift` warm-theme color token audit (0 disallowed system color tokens).
+
 ## 0.9.1 — 2026-11-28 (Warm Editorial Theme & Icon Redesign)
 
 - Rebuilt the BetterScreen UI palette (`Components.swift`, `MenuView.swift`, `HotKeyRecorder.swift`) and icon set (`scripts/make-icons.swift`, `Resources/`) into an adaptive Anthropic / Claude warm editorial aesthetic without modifying `DisplayCore` or `PrivilegedHelper.protocolVersion` (`0.9.0`).

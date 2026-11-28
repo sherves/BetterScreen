@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CryptoKit
 import notify
 
 final class DisplaySafetyTests {
@@ -1226,6 +1227,288 @@ final class DisplaySafetyTests {
         let victimData = try JSONDecoder().decode(PersistentPowerConfig.self, from: Data(contentsOf: victimFile))
         expectEqual(victimData.lidSleepDisabled, true)
     }
+
+    func testUpdateManagerSemVerParsingAndComparison() throws {
+        let v091 = SemanticVersion("0.9.1")
+        let v0100 = SemanticVersion("v0.10.0")
+        let v0100Upper = SemanticVersion("V0.10.0")
+        let v100 = SemanticVersion("1.0.0")
+        expectEqual(v091, SemanticVersion(major: 0, minor: 9, patch: 1))
+        expectEqual(v0100, SemanticVersion(major: 0, minor: 10, patch: 0))
+        expectEqual(v0100Upper, v0100)
+        expectEqual(v0100?.description, "0.10.0")
+        expectTrue(v091! < v0100!)
+        expectTrue(v0100! < v100!)
+        expectFalse(v0100! < v091!)
+
+        let encoded = try JSONEncoder().encode(v0100!)
+        let decoded = try JSONDecoder().decode(SemanticVersion.self, from: encoded)
+        expectEqual(decoded, v0100!)
+
+        for malformed in ["", " ", "v", "0.10", "0.10.0.1", "vv0.10.0", "0.10.0-beta.1", "0.10.0+1", "0.-1.0", "0.+1.0", "01.2.3", "abc", "0.10.a"] {
+            expectTrue(SemanticVersion(malformed) == nil)
+        }
+    }
+
+    func testUpdateManagerStrictHTTPSAllowlist() {
+        for allowed in [
+            "https://api.github.com/repos/sherves/BetterScreen/releases/latest",
+            "https://API.GITHUB.COM:443/repos/sherves/BetterScreen/releases/latest",
+            "https://github.com/sherves/BetterScreen/releases/download/v0.10.0/BetterScreen-0.10.0-macOS-arm64.zip",
+            "https://objects.githubusercontent.com/github-production-release-asset/12345",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/67890",
+        ] {
+            expectTrue(UpdateManager.isAllowedDownloadURL(URL(string: allowed)!))
+        }
+        for rejected in [
+            "http://api.github.com/repos/sherves/BetterScreen/releases/latest",
+            "http://github.com/sherves/BetterScreen/releases/latest",
+            "https://evil.example/BetterScreen.zip",
+            "https://github.com.evil.com/BetterScreen.zip",
+            "https://notgithub.com/BetterScreen.zip",
+            "https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh",
+            "https://gist.github.com/sherves/123",
+            "https://api.github.com:8443/repos/sherves/BetterScreen/releases/latest",
+            "https://user@github.com/sherves/BetterScreen/releases",
+            "file:///tmp/BetterScreen.zip",
+        ] {
+            expectFalse(UpdateManager.isAllowedDownloadURL(URL(string: rejected)!))
+        }
+    }
+
+    func testUpdateManagerParseReleaseFilteringAndSecurity() throws {
+        let validJSON = """
+        {
+          "tag_name": "v0.10.0",
+          "name": "",
+          "body": "  Notes here  ",
+          "html_url": "https://github.com/sherves/BetterScreen/releases/tag/v0.10.0",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {"name": "BetterScreen-extra-macOS-arm64.zip", "browser_download_url": "https://github.com/sherves/BetterScreen/releases/download/v0.10.0/BetterScreen-extra-macOS-arm64.zip"},
+            {"name": "BetterScreen-0.10.0-macOS-arm64.zip", "browser_download_url": "https://github.com/sherves/BetterScreen/releases/download/v0.10.0/BetterScreen-0.10.0-macOS-arm64.zip"},
+            {"name": "BetterScreen-0.10.0-macOS-x86_64.zip", "browser_download_url": "https://objects.githubusercontent.com/assets/BetterScreen-0.10.0-macOS-x86_64.zip"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/sherves/BetterScreen/releases/download/v0.10.0/SHA256SUMS.txt"}
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let armRel = try UpdateManager.parseRelease(from: validJSON, arch: "arm64")
+        expectEqual(armRel?.version, SemanticVersion(major: 0, minor: 10, patch: 0))
+        expectEqual(armRel?.title, "v0.10.0")
+        expectEqual(armRel?.notes, "Notes here")
+        expectEqual(armRel?.assetName, "BetterScreen-0.10.0-macOS-arm64.zip")
+        expectTrue(armRel?.checksumsURL != nil)
+
+        let intelRel = try UpdateManager.parseRelease(from: validJSON, arch: "x86_64")
+        expectEqual(intelRel?.assetName, "BetterScreen-0.10.0-macOS-x86_64.zip")
+
+        let missingArchRel = try UpdateManager.parseRelease(from: validJSON, arch: "riscv64")
+        expectTrue(missingArchRel == nil)
+
+        let draftJSON = """
+        {"tag_name":"v0.10.0","html_url":"https://github.com/sherves/BetterScreen/releases/tag/v0.10.0","draft":true,"prerelease":false,"assets":[]}
+        """.data(using: .utf8)!
+        expectTrue(try UpdateManager.parseRelease(from: draftJSON, arch: "arm64") == nil)
+
+        let prereleaseJSON = """
+        {"tag_name":"v0.10.0","html_url":"https://github.com/sherves/BetterScreen/releases/tag/v0.10.0","draft":false,"prerelease":true,"assets":[]}
+        """.data(using: .utf8)!
+        expectTrue(try UpdateManager.parseRelease(from: prereleaseJSON, arch: "arm64") == nil)
+
+        let evilHTMLJSON = """
+        {"tag_name":"v0.10.0","html_url":"https://evil.example/tag/v0.10.0","draft":false,"prerelease":false,"assets":[{"name":"BetterScreen-0.10.0-macOS-arm64.zip","browser_download_url":"https://github.com/sherves/BetterScreen/releases/download/v0.10.0/BetterScreen-0.10.0-macOS-arm64.zip"}]}
+        """.data(using: .utf8)!
+        expectThrows(try UpdateManager.parseRelease(from: evilHTMLJSON, arch: "arm64"))
+
+        let evilAssetJSON = """
+        {"tag_name":"v0.10.0","html_url":"https://github.com/sherves/BetterScreen/releases/tag/v0.10.0","draft":false,"prerelease":false,"assets":[{"name":"BetterScreen-0.10.0-macOS-arm64.zip","browser_download_url":"https://evil.example/BetterScreen.zip"}]}
+        """.data(using: .utf8)!
+        expectThrows(try UpdateManager.parseRelease(from: evilAssetJSON, arch: "arm64"))
+
+        let evilSumJSON = """
+        {"tag_name":"v0.10.0","html_url":"https://github.com/sherves/BetterScreen/releases/tag/v0.10.0","draft":false,"prerelease":false,"assets":[{"name":"BetterScreen-0.10.0-macOS-arm64.zip","browser_download_url":"https://github.com/sherves/BetterScreen/releases/download/v0.10.0/BetterScreen-0.10.0-macOS-arm64.zip"},{"name":"SHA256SUMS.txt","browser_download_url":"http://github.com/sherves/BetterScreen/releases/download/v0.10.0/SHA256SUMS.txt"}]}
+        """.data(using: .utf8)!
+        expectThrows(try UpdateManager.parseRelease(from: evilSumJSON, arch: "arm64"))
+
+        expectThrows(try UpdateManager.parseRelease(from: Data("not-json".utf8), arch: "arm64"))
+        let badTagJSON = """
+        {"tag_name":"v0.10.0-rc1","html_url":"https://github.com/sherves/BetterScreen/releases/tag/v0.10.0-rc1","draft":false,"prerelease":false,"assets":[]}
+        """.data(using: .utf8)!
+        expectThrows(try UpdateManager.parseRelease(from: badTagJSON, arch: "arm64"))
+
+        // Reject path-traversal / non-BetterScreen zip asset names
+        let traversalAssetJSON = """
+        {"tag_name":"v0.10.0","html_url":"https://github.com/sherves/BetterScreen/releases/tag/v0.10.0","draft":false,"prerelease":false,"assets":[
+          {"name":"../BetterScreen-0.10.0-macOS-arm64.zip","browser_download_url":"https://github.com/sherves/BetterScreen/releases/download/v0.10.0/a.zip"},
+          {"name":"evil-macOS-arm64.zip","browser_download_url":"https://github.com/sherves/BetterScreen/releases/download/v0.10.0/b.zip"}
+        ]}
+        """.data(using: .utf8)!
+        expectTrue(try UpdateManager.parseRelease(from: traversalAssetJSON, arch: "arm64") == nil)
+        expectFalse(UpdateManager.isValidReleaseAssetName("../BetterScreen-0.10.0-macOS-arm64.zip", arch: "arm64"))
+        expectFalse(UpdateManager.isValidReleaseAssetName("BetterScreen 0.10.0-macOS-arm64.zip", arch: "arm64"))
+        expectTrue(UpdateManager.isValidReleaseAssetName("BetterScreen-0.10.0-macOS-arm64.zip", arch: "arm64"))
+    }
+
+    func testUpdateManagerChecksumParsingAndStreamingSHA256() throws {
+        let h1 = String(repeating: "a", count: 64)
+        let h2 = String(repeating: "B", count: 64)
+        let h3 = String(repeating: "c", count: 64)
+        let checksums = """
+        # SHA-256 sums
+        \(h1)  BetterScreen-0.10.0-macOS-arm64.zip
+        \(h2) *BetterScreen-0.10.0-macOS-x86_64.zip
+        \(h3)  subdir/BetterScreen-0.10.0-macOS-arm64.zip
+        """
+        expectEqual(UpdateManager.parseExpectedSHA256(for: "BetterScreen-0.10.0-macOS-arm64.zip", from: checksums), h1)
+        expectEqual(UpdateManager.parseExpectedSHA256(for: "BetterScreen-0.10.0-macOS-x86_64.zip", from: checksums), h2.lowercased())
+        expectTrue(UpdateManager.parseExpectedSHA256(for: "missing.zip", from: checksums) == nil)
+        expectTrue(UpdateManager.parseExpectedSHA256(for: "BetterScreen-0.10.0-macOS-arm64.zip", from: "deadbeef  BetterScreen-0.10.0-macOS-arm64.zip") == nil)
+        expectTrue(UpdateManager.parseExpectedSHA256(for: "BetterScreen-0.10.0-macOS-arm64.zip", from: "\(String(repeating: "z", count: 64))  BetterScreen-0.10.0-macOS-arm64.zip") == nil)
+
+        let conflicting = """
+        \(h1)  BetterScreen-0.10.0-macOS-arm64.zip
+        \(h3)  BetterScreen-0.10.0-macOS-arm64.zip
+        """
+        expectTrue(UpdateManager.parseExpectedSHA256(for: "BetterScreen-0.10.0-macOS-arm64.zip", from: conflicting) == nil)
+
+        // Multi-chunk streaming SHA-256 (> 512 KB to exercise multiple 256 KB read chunks)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreen-sha256-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        var payload = Data(repeating: 0x5A, count: 600_000)
+        payload.append(contentsOf: "BetterScreen-0.10.0".utf8)
+        try payload.write(to: tmp, options: .atomic)
+        let expectedDigest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let streamedDigest = try UpdateManager.sha256Hex(ofFileAt: tmp)
+        expectEqual(streamedDigest, expectedDigest)
+    }
+
+    func testUpdateManagerMachOArchAndSwapScriptSafety() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreen-UpdaterSec-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let selfExec = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        let selfArchs = try UpdateManager.machOArchitectures(at: selfExec)
+        expectTrue(selfArchs.contains(UpdateManager.hostArch))
+
+        let universalArchs = try UpdateManager.machOArchitectures(at: URL(fileURLWithPath: "/usr/bin/codesign"))
+        expectTrue(universalArchs.contains("arm64") && universalArchs.contains("x86_64"))
+
+        // Reject non-Mach-O, truncated <32B thin Mach-O, non-MH_EXECUTE thin Mach-O, and out-of-bounds Fat slice
+        let nonMachO = root.appendingPathComponent("nonmacho.txt")
+        try Data("not a mach-o binary at all — padding over 32 bytes".utf8).write(to: nonMachO, options: .atomic)
+        expectThrows(try UpdateManager.machOArchitectures(at: nonMachO))
+
+        let truncatedThin = root.appendingPathComponent("trunc-thin.bin")
+        try Data([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]).write(to: truncatedThin, options: .atomic)
+        expectThrows(try UpdateManager.machOArchitectures(at: truncatedThin))
+
+        var dylibHeader = [UInt8](repeating: 0, count: 64)
+        dylibHeader[0] = 0xcf; dylibHeader[1] = 0xfa; dylibHeader[2] = 0xed; dylibHeader[3] = 0xfe // MH_MAGIC_64
+        dylibHeader[4] = 0x0c; dylibHeader[5] = 0x00; dylibHeader[6] = 0x00; dylibHeader[7] = 0x01 // CPU_TYPE_ARM64
+        dylibHeader[12] = 0x06 // MH_DYLIB (not MH_EXECUTE = 2)
+        let dylibURL = root.appendingPathComponent("fake-dylib.bin")
+        try Data(dylibHeader).write(to: dylibURL, options: .atomic)
+        expectThrows(try UpdateManager.machOArchitectures(at: dylibURL))
+
+        var badFat = [UInt8](repeating: 0, count: 64)
+        badFat[0] = 0xca; badFat[1] = 0xfe; badFat[2] = 0xba; badFat[3] = 0xbe // FAT_MAGIC
+        badFat[7] = 1 // nfat_arch = 1
+        badFat[8] = 0x01; badFat[9] = 0x00; badFat[10] = 0x00; badFat[11] = 0x0c // CPU_TYPE_ARM64
+        badFat[16] = 0x00; badFat[17] = 0x00; badFat[18] = 0x10; badFat[19] = 0x00 // offset = 4096 (out of bounds!)
+        badFat[20] = 0x00; badFat[21] = 0x00; badFat[22] = 0x00; badFat[23] = 0x40 // size = 64
+        let badFatURL = root.appendingPathComponent("oob-fat.bin")
+        try Data(badFat).write(to: badFatURL, options: .atomic)
+        expectThrows(try UpdateManager.machOArchitectures(at: badFatURL))
+
+        // Symlink rejection inside extracted stage + atomic swap & symlink target rejection
+        let symDir = root.appendingPathComponent("sym-stage")
+        try FileManager.default.createDirectory(at: symDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: symDir.appendingPathComponent("escape"), withDestinationURL: URL(fileURLWithPath: "/etc"))
+        expectThrows(try UpdateManager.verifyNoSymlinksOrSpecialFiles(under: symDir))
+
+        let cleanStage = root.appendingPathComponent("Clean.app")
+        try FileManager.default.createDirectory(at: cleanStage, withIntermediateDirectories: true)
+        try Data("new".utf8).write(to: cleanStage.appendingPathComponent("marker.txt"))
+        try UpdateManager.verifyNoSymlinksOrSpecialFiles(under: cleanStage)
+
+        let symlinkTarget = root.appendingPathComponent("LinkTarget.app")
+        try FileManager.default.createSymbolicLink(at: symlinkTarget, withDestinationURL: URL(fileURLWithPath: "/tmp/nonexistent-dangling-target"))
+        expectFalse(UpdateManager.isWritableByCurrentUser(targetApp: symlinkTarget))
+        expectThrows(try UpdateManager.atomicSwapAppSynchronously(stagedApp: cleanStage, targetApp: symlinkTarget))
+
+        let realTarget = root.appendingPathComponent("RealTarget.app")
+        try FileManager.default.createDirectory(at: realTarget, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: realTarget.appendingPathComponent("marker.txt"))
+        expectTrue(UpdateManager.isWritableByCurrentUser(targetApp: realTarget))
+        try UpdateManager.atomicSwapAppSynchronously(stagedApp: cleanStage, targetApp: realTarget)
+        expectEqual(try String(contentsOf: realTarget.appendingPathComponent("marker.txt"), encoding: .utf8), "new")
+
+        // Privileged root swap script syntax + TOCTOU & symlink hardening assertions
+        let script = UpdateManager.privilegedSwapScript
+        expectTrue(script.contains("set -eu"))
+        expectTrue(script.contains("umask 022"))
+        expectTrue(script.contains("ZIP_SRC=\"$1\""))
+        expectTrue(script.contains("EXPECTED_SHA=\"$2\""))
+        expectTrue(script.contains("TARGET_APP=\"$3\""))
+        expectTrue(script.contains("TARGET_UID=\"$6\""))
+        expectTrue(script.contains("/usr/bin/shasum -a 256 \"$ROOT_STAGE/update.zip\""))
+        expectTrue(script.contains("/usr/bin/find -P \"$ROOT_STAGE/extracted\""))
+        expectTrue(script.contains("/usr/bin/xattr -crs"))
+        expectTrue(script.contains("/usr/bin/codesign --verify --strict \"$CLI_BIN\""))
+        expectTrue(script.contains("/usr/bin/codesign --verify --strict \"$STAGED_APP\""))
+        expectTrue(script.contains("dseditgroup -o checkmember -m \"$USER_NAME\" admin"))
+        expectTrue(script.contains("/usr/sbin/chown -Rh \"${TARGET_UID}:admin\""))
+        expectTrue(script.contains("/bin/ln -sfn"))
+        expectTrue(script.contains("/bin/mv \"$BAK\" \"$TARGET_APP\""))
+        expectFalse(script.contains(".local/bin/betterscreen"))
+        expectFalse(script.contains("/Applications/BetterScreen.app"))
+
+        let scriptFile = root.appendingPathComponent("root-swap.sh")
+        try Data(script.utf8).write(to: scriptFile, options: .atomic)
+        let syntax = Proc.run("/bin/sh", ["-n", scriptFile.path])
+        expectEqual(syntax.status, 0)
+
+        expectEqual(
+            UpdateManager.resolveTargetAppURL(bundleURL: URL(fileURLWithPath: "/Applications/BetterScreen.app")).path,
+            "/Applications/BetterScreen.app"
+        )
+        expectEqual(
+            UpdateManager.resolveTargetAppURL(bundleURL: URL(fileURLWithPath: "/tmp/BetterScreen.app")).path,
+            "/Applications/BetterScreen.app"
+        )
+    }
+
+    func testStoreAutoCheckUpdatesAndWakeThrottle() {
+        let suite = "BetterScreen-UpdatePrefs-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        Store.defaultsOverride = defaults
+        defer { Store.defaultsOverride = nil; defaults.removePersistentDomain(forName: suite) }
+
+        expectTrue(Store.autoCheckUpdates)
+        expectTrue(Store.lastUpdateCheckAt == nil)
+
+        Store.autoCheckUpdates = false
+        expectFalse(Store.autoCheckUpdates)
+        expectEqual(defaults.object(forKey: "BetterScreen.autoCheckUpdates") as? Bool, false)
+
+        Store.autoCheckUpdates = true
+        expectTrue(Store.autoCheckUpdates)
+
+        let ts: TimeInterval = 1_760_000_000
+        Store.lastUpdateCheckAt = ts
+        expectEqual(Store.lastUpdateCheckAt, ts)
+        expectTrue(UpdateManager.isWakeRecheckDue(lastCheckAt: nil, now: ts))
+        expectFalse(UpdateManager.isWakeRecheckDue(lastCheckAt: ts, now: ts + 3600))
+        expectTrue(UpdateManager.isWakeRecheckDue(lastCheckAt: ts, now: ts + 86_400))
+
+        Store.lastUpdateCheckAt = -1
+        expectTrue(Store.lastUpdateCheckAt == nil)
+        Store.lastUpdateCheckAt = .nan
+        expectTrue(Store.lastUpdateCheckAt == nil)
+    }
 }
 
 func expectThrows<T>(_ body: @autoclosure () throws -> T) {
@@ -1288,13 +1571,19 @@ struct RunSafetyChecks {
         try checks.testPrivilegedHelperLogCappingAndGuardRateLimiting()
         try checks.testLegacyRecoveryAndHeadlessUpgradeMigration()
         try checks.testPrivilegedHelperLegacyPowerMigrationSecurity()
+        try checks.testUpdateManagerSemVerParsingAndComparison()
+        checks.testUpdateManagerStrictHTTPSAllowlist()
+        try checks.testUpdateManagerParseReleaseFilteringAndSecurity()
+        try checks.testUpdateManagerChecksumParsingAndStreamingSHA256()
+        try checks.testUpdateManagerMachOArchAndSwapScriptSafety()
+        checks.testStoreAutoCheckUpdatesAndWakeThrottle()
         let live = DisplaySafety.records()
         expectTrue(UUID(uuidString: DisplayTrial.bootIdentity) != nil)
         expectFalse(live.contains { $0.identity == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" })
         expectTrue(live.allSatisfy { CGDisplayVendorNumber($0.id) != UInt32.max && CGDisplayModelNumber($0.id) != UInt32.max })
         try checkIndependentWatchdog()
         try checkConfirmedMonitor()
-        print("PASS: 39 display automation, headless, power, hotkey, migration & hardened helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
+        print("PASS: 45 display automation, headless, power, hotkey, migration, updater & hardened helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
     }
 }
 

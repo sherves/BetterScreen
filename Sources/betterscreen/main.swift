@@ -39,6 +39,8 @@ func usage() {
                                  切换缩放（默认优先 HiDPI，保持当前刷新率）
       hidpi <displayID> on|off|status  写入/移除 HiDPI 覆盖文件（需管理员密码）
       login on|off|status        登录时启动（LaunchAgent）
+      update [check|install] [--gui]
+                                 检查 GitHub 最新版本，或下载校验并原地替换重启应用
       light <displayID> [0-100] [--hold]       软件调光（gamma，在硬件亮度基础上再压暗）
       temp <displayID> [cool|standard|warm|0-100] [--hold]  色温（0 冷，50 标准，100 暖）
       scene <displayID> <day|read|movie|night|日间|阅读|观影|夜间> [--hold]
@@ -64,6 +66,23 @@ func deliverLight(_ id: CGDirectDisplayID, _ s: LightSetting, hold: Bool) {
     }
 }
 func run(_ f: () throws -> Void) { do { try f(); print("完成 ✅") } catch { fputs("错误: \(error)\n", stderr); exit(1) } }
+final class AsyncResultBox<T: Sendable>: @unchecked Sendable {
+    var result: Result<T, Error>?
+}
+func runAsync<T: Sendable>(_ f: @escaping @Sendable () async throws -> T) throws -> T {
+    let box = AsyncResultBox<T>()
+    let sem = DispatchSemaphore(value: 0)
+    Task.detached {
+        do {
+            box.result = .success(try await f())
+        } catch {
+            box.result = .failure(error)
+        }
+        sem.signal()
+    }
+    sem.wait()
+    return try box.result!.get()
+}
 func requireOnlineDisplay(_ id: CGDirectDisplayID) {
     let online = DisplayManager.onlineDisplayIDs()
     guard online.contains(id) else {
@@ -383,6 +402,87 @@ case "login":
     case "on": run { if let w = try LoginAgent.enable() { print(w) } }
     case "off": run { try LoginAgent.disable() }
     default: print("登录时启动：\(LoginAgent.isInstalled ? "开" : "关")（\(LoginAgent.plistURL.path)）")
+    }
+case "update":
+    let rest = Array(a.dropFirst())
+    var action = "check"
+    var seenAction = false
+    var useGUIAuth = false
+    for arg in rest {
+        switch arg {
+        case "--gui":
+            useGUIAuth = true
+        case "check", "install":
+            if seenAction {
+                fputs("错误: 重复的子命令参数 \"\(arg)\"\n", stderr)
+                usage()
+                exit(2)
+            }
+            action = arg
+            seenAction = true
+        default:
+            fputs("错误: 未知参数 \"\(arg)\"\n", stderr)
+            usage()
+            exit(2)
+        }
+    }
+    if action == "check" && useGUIAuth {
+        fputs("错误: update check 不支持 --gui 参数\n", stderr)
+        usage()
+        exit(2)
+    }
+    switch action {
+    case "check":
+        do {
+            let result = try runAsync { try await UpdateManager.checkForUpdate() }
+            Store.lastUpdateCheckAt = Date().timeIntervalSince1970
+            switch result {
+            case .upToDate(let current):
+                print("✅ 当前已是最新版本：BetterScreen v\(current)（\(UpdateManager.hostArch)）")
+            case .updateAvailable(let current, let release):
+                print("🆕 发现新版本：BetterScreen v\(release.version)（当前 v\(current)）")
+                print("   标题：\(release.title)")
+                print("   安装包：\(release.assetName)")
+                print("   发布页：\(release.htmlURL.absoluteString)")
+                print("   运行 betterscreen update install 即可下载、校验并更新应用。")
+            }
+        } catch {
+            fputs("检查更新失败: \(error)\n", stderr)
+            exit(1)
+        }
+    case "install":
+        do {
+            let check = try runAsync { try await UpdateManager.checkForUpdate() }
+            Store.lastUpdateCheckAt = Date().timeIntervalSince1970
+            switch check {
+            case .upToDate(let current):
+                print("✅ 当前已是最新版本：BetterScreen v\(current)，无需更新。")
+            case .updateAvailable(let current, let release):
+                print("发现新版本 v\(release.version)（当前 v\(current)），开始安全更新…")
+                fflush(stdout)
+                let mode: PowerManager.AuthMode = useGUIAuth ? .osascript : .sudoOrPrompt
+                let outcome = try runAsync {
+                    try await UpdateManager.downloadAndInstall(
+                        release: release,
+                        authMode: mode,
+                        callerIsGUIApp: false
+                    ) { stage in
+                        print("  → \(stage.zh)")
+                        fflush(stdout)
+                    }
+                }
+                switch outcome {
+                case .replacedAndRelaunched(let path), .replacedPendingRelaunch(let path):
+                    print("✅ 已更新至 BetterScreen v\(release.version) 并重新启动（\(path)）")
+                }
+            }
+        } catch {
+            fputs("更新失败: \(error)\n", stderr)
+            exit(1)
+        }
+    default:
+        usage()
+        exit(2)
     }
 case "light":
     guard a.count >= 2, let id = UInt32(a[1]) else { usage(); exit(2) }

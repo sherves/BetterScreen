@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.0 — 2026-11-28
+
+- **Boot/Launch GitHub Auto-Update Check & One-Click Safe Self-Update**:
+  - Added `Sources/DisplayCore/UpdateManager.swift` (pure `Foundation`, `CryptoKit`, `Darwin` — zero third-party deps and zero Xcode/CLT shims):
+    - Strict `SemanticVersion` (`major.minor.patch`, optional `v` prefix) parsing/comparison and `ReleaseInfo` / `UpdateCheckResult` / `UpdateProgress` / `UpdateInstallResult` / `UpdateError` types.
+    - Strict HTTPS 4-host allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) enforced before every request and on every HTTP redirect hop via a streaming `URLSessionDataDelegate` (stripping cross-host `Authorization`/`Cookie` headers and enforcing hard byte caps on both `expectedContentLength` and received chunks: 2 MB API, 1 MB checksums, 100 MB archive).
+    - Parses GitHub `/releases/latest` JSON while skipping drafts/prereleases and non-bare filenames, prefers `BetterScreen-<ver>-macOS-<arch>.zip`, validates every URL, requires `SHA256SUMS.txt`, and verifies streaming `CryptoKit.SHA256` before extraction.
+    - Stages into a private `0700` same-volume directory, extracts with `/usr/bin/ditto -xk`, recursively `lstat`-walks to reject any symlinks or special files, validates `Info.plist` (`CFBundleIdentifier == com.betterscreen.app`, SemVer `>= release.version`), checks Mach-O / Universal Fat `MH_EXECUTE` slice bounds directly in Swift (`machOArchitectures(at:)`, avoiding `/usr/bin/lipo` CLT popups on stock Macs), and verifies `/usr/bin/codesign --verify --strict` on both `BetterScreen` and distinct `BetterScreenRecovery`.
+    - Performs synchronous rollback-safe atomic replacement (`Darwin.rename` for user-owned installs; static zero-interpolation root-staged SHA-256 + zero-symlink + `codesign` re-verification script for `root:wheel` installs with admin-group-gated `chown -Rh` and unprivileged `ln -sfn` symlink refresh), then restarts cleanly via `launchctl kickstart -k` when `launchd`-managed (or detached `open -n` + `NSApp.terminate(nil)`), keeping errors visible in the live GUI and never dropping `launchd` supervision.
+  - Added `Store.autoCheckUpdates` (default `true`, `BetterScreen.autoCheckUpdates`) and `Store.lastUpdateCheckAt` (`BetterScreen.lastUpdateCheckAt`).
+  - Integrated into `BetterScreenApp` (`Model.swift`, `MenuView.swift`): one delayed background check ~8s after launch (zero periodic polling) plus at-most-once-per-24h wake recheck, prominent warm terracotta update banner with 1-click **「立即更新」** + **「查看详情」** + live stage progress, and a new Settings **「软件更新」** card (auto-check toggle, status, manual check, 1-click install, release notes).
+  - Added `betterscreen update [check|install] [--gui]` CLI subcommand with strict argument validation.
+- **Zero-Friction Friend Installers**:
+  - Added `scripts/install.sh` (zero-Gatekeeper, zero-Xcode/CLT/Python/Homebrew one-line curl installer + `--uninstall` support): strictly uses stock macOS binaries (`/usr/bin/curl`, `/usr/bin/osascript -l JavaScript`, `/usr/bin/shasum`, `/usr/bin/ditto`, `/usr/bin/codesign`, `/usr/bin/file`, `/usr/bin/plutil`, `/usr/bin/sudo`, `/bin/launchctl`, `/usr/bin/open`), enforces HTTPS 4-host allowlist + SHA-256 + codesign verification, prompts `sudo` once to atomically install `/Applications/BetterScreen.app` (`$USER:admin` for passwordless future updates), installs & starts `com.betterscreen.helper`, symlinks `/usr/local/bin/betterscreen`, and opens the app immediately.
+  - Added `scripts/build-pkg.sh` (native `pkgbuild` + `productbuild`, non-relocatable `/Applications/BetterScreen.app`, bilingual Claude-themed `welcome.html`/`conclusion.html`, macOS 13.0+ & arch checks, symlink-safe root `postinstall` installing the app + `com.betterscreen.helper` + `/usr/local/bin/betterscreen` + transferring `.app` ownership to `$CONSOLE_USER:admin` + opening the app in the user GUI session, with built-in `pkgutil --expand-full` verification).
+  - Bumped `scripts/build.sh` to `0.10.0` (`20261128.8`) and aligned `scripts/build-swiftc.sh` to `xcrun swiftc -swift-version 5`.
+- Added 6 new automated regression checks covering `UpdateManager` and `Store` (**45 checks + 2 watchdog fixtures + `SOURCE-SHA256.json` verification**).
+
 ## 0.9.1 — 2026-11-28
 
 - **Warm Editorial Visual Redesign (Anthropic / Claude Aesthetic)**:
