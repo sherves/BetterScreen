@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.2 — 2026-11-28
+
+- Add **Continuous Active No-Sleep Guard (持续防覆盖守护)** inside the root LaunchDaemon (`com.holmes.displayfocus.helper`, protocol `0.8.2`):
+  - Root cause solved: third-party remote-desktop / power utilities (such as NetEase UURemote's `PreventSleepManager` / `UURemoteHelper`) periodically run `/usr/bin/pmset disablesleep 0` when running on battery power, silently overwriting DisplayFocus's `SleepDisabled = 1` and causing unexpected `Clamshell Sleep`.
+  - When `/Library/Application Support/DisplayFocus/power.json` has `lidSleepDisabled = true`, the root daemon now checks IOKit `IOPMrootDomain.SleepDisabled` every 2 seconds (zero subprocesses when intact) and immediately re-applies `/usr/bin/pmset -a disablesleep 1` if an external app or power transition resets it, logging the recovery to `/var/log/com.holmes.displayfocus.helper.log` and exposing `reassertCount` in both the menu bar UI and CLI (`displayfocus helper status` / `displayfocus status`).
+  - Stays 100% passive whenever `lidSleepDisabled = false` so normal sleep or other tools are never interfered with once you turn Lid-Closed No-Sleep off.
+- Re-check `power.json` on each boot-retry iteration inside `enforcePersistedPowerOnBootAsync()` to eliminate any early-boot toggle race.
+- Add unit test #32 verifying live active-guard recovery after simulated external `SleepDisabled = 0` reset and passive non-interference when disabled (32 checks total).
+
 ## 0.8.1 — 2026-11-28
 
 - Fix first-click lag/miss when enabling **Lid-Closed No-Sleep (`合盖不休眠`)** before the root helper is installed:

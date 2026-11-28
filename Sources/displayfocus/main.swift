@@ -96,8 +96,13 @@ case "helper":
         } catch { fputs("错误: \(error)\n", stderr); exit(1) }
     case "status":
         let hs = PrivilegedHelper.status()
-        print("管理员免密后台服务：\(hs.running ? "运行中（版本 \(hs.version ?? "未知")）" : (hs.installed ? "已安装（未运行）" : "未安装"))")
-        print("持久化配置（\(PrivilegedHelper.configPath)）：\(hs.persistedLidSleepDisabled.map { $0 ? "永久开启合盖不休眠（重启保留）" : "永久关闭合盖不休眠" } ?? "无")")
+        let verNote = hs.needsUpdate ? "（建议运行 displayfocus helper install 更新至 \(PrivilegedHelper.protocolVersion)）" : ""
+        print("管理员免密后台服务：\(hs.running ? "运行中（版本 \(hs.version ?? "未知")）\(verNote)" : (hs.installed ? "已安装（未运行）" : "未安装"))")
+        print("持久化配置（\(PrivilegedHelper.configPath)）：\(hs.persistedLidSleepDisabled.map { $0 ? "永久开启合盖不休眠（重启保留 · 防外部覆盖）" : "永久关闭合盖不休眠" } ?? "无")")
+        if hs.running && !hs.needsUpdate {
+            let guardInfo = hs.reassertCount > 0 ? "已启用（已自动拦截外部重置 \(hs.reassertCount) 次）" : "已启用（每 2 秒零子进程校验）"
+            print("持续防覆盖守护：\(guardInfo)")
+        }
         print("当前生效状态：\(PowerManager.isLidSleepDisabled ? "合盖不休眠已开启 (SleepDisabled = 1)" : "正常合盖休眠 (SleepDisabled = 0)")")
     default:
         usage(); exit(2)
@@ -273,10 +278,12 @@ case "status":
     let hs = PrivilegedHelper.status()
     let sleepActive = hs.actualLidSleepDisabled ?? PowerManager.isLidSleepDisabled
     let persistDesc = hs.running
-        ? (hs.persistedLidSleepDisabled == true ? "永久开启·重启保留" : "永久关闭")
+        ? (hs.persistedLidSleepDisabled == true ? "永久开启·重启保留·防覆盖" : "永久关闭")
         : "未安装后台服务"
-    print("合盖不休眠：\(sleepActive ? "已开启 (SleepDisabled = 1)" : "未开启 (SleepDisabled = 0)") [\(persistDesc)] · 防空闲息屏：\(Store.keepAwakeEnabled ? "开" : "关")")
-    print("管理员后台服务：\(hs.running ? "运行中（免密 · v\(hs.version ?? "?")）" : (hs.installed ? "已安装（未运行）" : "未安装（运行 displayfocus helper install 开启免密与重启保留）"))")
+    let reassertDesc = hs.reassertCount > 0 ? " · 已拦截外部重置 \(hs.reassertCount) 次" : ""
+    print("合盖不休眠：\(sleepActive ? "已开启 (SleepDisabled = 1)" : "未开启 (SleepDisabled = 0)") [\(persistDesc)\(reassertDesc)] · 防空闲息屏：\(Store.keepAwakeEnabled ? "开" : "关")")
+    let updateHint = hs.needsUpdate ? " · 可更新至 v\(PrivilegedHelper.protocolVersion)" : ""
+    print("管理员后台服务：\(hs.running ? "运行中（免密 · v\(hs.version ?? "?")\(updateHint)）" : (hs.installed ? "已安装（未运行）" : "未安装（运行 displayfocus helper install 开启免密与重启保留）"))")
     print("自动模式：\(Store.autoEnabled ? "开" : "关")")
     print("自动配置：\(AutomaticDisplayPolicy.status)；独立失联监控：\(DisplayTrial.isMonitoring)")
     print("私有 API 符号：\(DisplayManager.privateDisableAvailable ? "可用（SkyLight）" : "不存在")")

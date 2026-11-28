@@ -1,5 +1,11 @@
 # Validation and remaining work
 
+## 0.8.2 — 2026-11-28 (Continuous Active Guard Against External `pmset` Resets)
+
+- Diagnosed real-world `Clamshell Sleep` on Apple M6 / macOS 27.2.1 while on battery power: 42 seconds after DisplayFocus set `SleepDisabled = 1` and persisted `power.json`, a third-party root XPC helper (`UURemoteHelper`, invoked by `UURemote`'s periodic `PreventSleepChecker` on battery) ran `/usr/bin/pmset disablesleep 0`, silently clearing `SleepDisabled` before the lid was closed.
+- Added continuous 2-second zero-subprocess IOKit active guard to `com.holmes.displayfocus.helper` (`protocolVersion = 0.8.2`) with `reassertCount` telemetry, `/var/log/com.holmes.displayfocus.helper.log` audit logging, and unit test #32 confirming both automatic re-enforcement when `lidSleepDisabled = true` and strict passivity when `lidSleepDisabled = false`.
+- All 32 automated checks + independent deadline/persistent-monitor fixtures, native `arm64` release build, and strict ad-hoc signature verification pass.
+
 ## 0.8.1 — 2026-11-28 (First-Click Helper Install Fix & Zero-Subprocess Power Readback)
 
 - Diagnosed real-world first-click delay from unified system logs on Apple M6 / macOS 27.2.1: `launchctl kickstart -k` killed the newly bootstrapped helper 2ms after launch, triggering a 5-second `ThrottleInterval` delay right after Touch ID / password authentication.

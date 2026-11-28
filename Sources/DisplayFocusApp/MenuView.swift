@@ -175,23 +175,28 @@ struct MenuView: View {
             }
             if !m.helperRunning || m.helperNeedsUpdate {
                 WideButton(
-                    title: m.helperNeedsUpdate ? "更新免密管理员后台服务" : "开启免密管理员服务（仅授权一次 · 重启保留）",
+                    title: m.helperNeedsUpdate ? "更新免密管理员后台服务（开启持续防覆盖）" : "开启免密管理员服务（仅授权一次 · 重启保留）",
                     icon: "lock.shield"
                 ) { m.installPrivilegedHelper() }
                     .disabled(m.busyAction != nil)
             } else {
                 HStack(spacing: 6) {
                     TagLabel(text: "管理员后台免密", color: .green)
-                    TagLabel(text: m.persistedLidSleepDisabled == true ? "合盖不休眠：永久重启保留" : "合盖不休眠：已持久化关闭",
+                    TagLabel(text: m.persistedLidSleepDisabled == true ? "合盖不休眠：永久防覆盖" : "合盖不休眠：已持久化关闭",
                              color: m.persistedLidSleepDisabled == true ? Theme.accent : .secondary)
+                    if m.helperReassertCount > 0 {
+                        TagLabel(text: "已拦截重置 \(m.helperReassertCount) 次", color: .orange)
+                    }
                     Spacer()
                 }
             }
             Text(m.headlessActive
                  ? "全黑无头运行中：实体屏已关闭，虚拟屏按原生分辨率输出并保持唤醒；点上方按钮、按快捷键、运行 headless off 或重启 Mac 均可恢复。"
                  : (m.helperRunning
-                    ? "免密管理员服务已在后台运行：切换「合盖不休眠」无需输入密码，且开启后会永久写入系统配置，关机重启自动恢复生效。"
-                    : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密且重启不失效。"))
+                    ? (m.helperNeedsUpdate
+                       ? "当前管理员后台服务为旧版，建议点上方按钮更新至 \(PrivilegedHelper.protocolVersion)：新增持续防覆盖守护，可拦截第三方软件（如远控工具）在用电池时重置合盖不休眠。"
+                       : "免密管理员服务已在后台运行：切换「合盖不休眠」免输密码，开启后关机重启自动恢复，并每 2 秒自动拦截第三方软件或电源切换对 SleepDisabled 的意外重置。")
+                    : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密、重启不失效且防第三方覆盖。"))
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 TagLabel(
@@ -438,7 +443,7 @@ struct MenuView: View {
                     ) { m.uninstallPrivilegedHelper() }
                 }
             }
-            Text("系统 LaunchDaemon（root）在开机时自动重新应用「合盖不休眠」，避免关机重启后失效；后续在菜单栏或终端切换合盖不休眠与 HiDPI 均免输密码。")
+            Text("系统 LaunchDaemon（root）在开机时自动重新应用「合盖不休眠」，并每 2 秒零开销校验防止被第三方软件（如远控工具电源策略）或拔电事件重置；后续切换合盖不休眠与 HiDPI 均免输密码。")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Card("无头模式快捷键", subtitle: "按下弹出确认窗，倒计时结束未取消将自动开启/退出无头模式", icon: "keyboard",

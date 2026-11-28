@@ -30,6 +30,7 @@ final class Model: ObservableObject {
     @Published var helperInstalled = false
     @Published var helperRunning = false
     @Published var helperVersion: String? = nil
+    @Published var helperReassertCount = 0
     @Published var powerSource: PowerSource = .unknown
     @Published var keepAwakeOn = false
     @Published var headlessHotKey: HotKeyShortcut? = nil
@@ -104,13 +105,18 @@ final class Model: ObservableObject {
     }
     var helperStatusText: String {
         if helperRunning {
-            return helperNeedsUpdate ? "运行中（建议更新至 \(PrivilegedHelper.protocolVersion)）" : "运行中（开机自启 · 免密）"
+            if helperNeedsUpdate {
+                return "运行中（建议更新至 \(PrivilegedHelper.protocolVersion) 开启持续防覆盖）"
+            }
+            return helperReassertCount > 0
+                ? "运行中（开机自启 · 免密 · 已拦截重置 \(helperReassertCount) 次）"
+                : "运行中（开机自启 · 免密 · 持续防覆盖）"
         }
         return helperInstalled ? "已安装（未运行）" : "未安装"
     }
     var lidSleepPersistenceText: String {
         if helperRunning, let persisted = persistedLidSleepDisabled {
-            return persisted ? "永久开启（重启自动保持）" : "永久关闭（正常合盖休眠）"
+            return persisted ? "永久开启（重启保留 · 防外部覆盖）" : "永久关闭（正常合盖休眠）"
         }
         if let persisted = persistedLidSleepDisabled {
             return persisted ? "已记录开启（需运行后台服务生效）" : "已记录关闭"
@@ -122,6 +128,7 @@ final class Model: ObservableObject {
         helperInstalled = hs.installed
         helperRunning = hs.running
         helperVersion = hs.version
+        helperReassertCount = hs.reassertCount
         persistedLidSleepDisabled = hs.persistedLidSleepDisabled
         lidSleepDisabled = hs.actualLidSleepDisabled ?? PowerManager.isLidSleepDisabled
         powerSource = PowerManager.powerSource

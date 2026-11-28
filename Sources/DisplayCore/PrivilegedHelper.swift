@@ -17,6 +17,26 @@ public struct HelperStatus: Codable, Equatable, Sendable {
     public let version: String?
     public let persistedLidSleepDisabled: Bool?
     public let actualLidSleepDisabled: Bool?
+    public let reassertCount: Int
+    public let lastReassertAt: TimeInterval?
+
+    public init(
+        installed: Bool,
+        running: Bool,
+        version: String?,
+        persistedLidSleepDisabled: Bool?,
+        actualLidSleepDisabled: Bool?,
+        reassertCount: Int = 0,
+        lastReassertAt: TimeInterval? = nil
+    ) {
+        self.installed = installed
+        self.running = running
+        self.version = version
+        self.persistedLidSleepDisabled = persistedLidSleepDisabled
+        self.actualLidSleepDisabled = actualLidSleepDisabled
+        self.reassertCount = reassertCount
+        self.lastReassertAt = lastReassertAt
+    }
 
     public var needsUpdate: Bool {
         running && version != PrivilegedHelper.protocolVersion
@@ -64,15 +84,18 @@ struct HelperResponse: Codable {
     var uid: UInt32? = nil
     var persistedLidSleepDisabled: Bool? = nil
     var actualLidSleepDisabled: Bool? = nil
+    var reassertCount: Int? = nil
+    var lastReassertAt: TimeInterval? = nil
 }
 
 /// 以系统 root LaunchDaemon 运行的受限免密后台服务：
 /// 1. 开机自动读取 /Library/Application Support/DisplayFocus/power.json 并重新应用「合盖不休眠」，关机重启不失效；
-/// 2. 通过本地 Unix Domain Socket（root:admin 0660 + getpeereid 校验）响应白名单特权操作，免除重复输入密码；
-/// 3. 不提供任意 shell 执行接口，仅支持合盖不休眠开关、状态同步、HiDPI 覆盖文件写入/移除与卸载。
+/// 2. 持续防覆盖守护：当持久化为开启时，定期通过零子进程 IOKit 校验 SleepDisabled，若被第三方工具或电源切换重置则立即自动恢复；
+/// 3. 通过本地 Unix Domain Socket（root:admin 0660 + getpeereid 校验）响应白名单特权操作，免除重复输入密码；
+/// 4. 不提供任意 shell 执行接口，仅支持合盖不休眠开关、状态同步、HiDPI 覆盖文件写入/移除与卸载。
 public enum PrivilegedHelper {
     public static let label = "com.holmes.displayfocus.helper"
-    public static let protocolVersion = "0.8.0"
+    public static let protocolVersion = "0.8.2"
     public static let binaryPath = "/Library/PrivilegedHelperTools/\(label)"
     public static let plistPath = "/Library/LaunchDaemons/\(label).plist"
     public static let defaultSocketPath = "/var/run/\(label).sock"
@@ -173,7 +196,9 @@ public enum PrivilegedHelper {
                 running: true,
                 version: resp.version,
                 persistedLidSleepDisabled: resp.persistedLidSleepDisabled ?? persistedLocal,
-                actualLidSleepDisabled: resp.actualLidSleepDisabled
+                actualLidSleepDisabled: resp.actualLidSleepDisabled,
+                reassertCount: resp.reassertCount ?? 0,
+                lastReassertAt: resp.lastReassertAt
             )
         }
         return HelperStatus(
@@ -181,7 +206,9 @@ public enum PrivilegedHelper {
             running: false,
             version: nil,
             persistedLidSleepDisabled: persistedLocal,
-            actualLidSleepDisabled: nil
+            actualLidSleepDisabled: nil,
+            reassertCount: 0,
+            lastReassertAt: nil
         )
     }
 
@@ -423,15 +450,23 @@ public enum PrivilegedHelper {
     // MARK: - 守护进程主循环（root LaunchDaemon）
 
     private static var daemonStopFlag: sig_atomic_t = 0
+    private static var guardReassertCount: Int = 0
+    private static var lastGuardReassertAt: TimeInterval? = nil
 
     static func requestDaemonStop() {
         daemonStopFlag = 1
     }
 
-    /// 启动 Unix Socket 服务并在启动时自动强制套用已持久化的「合盖不休眠」设置
-    public static func runDaemon(enforceBootConfig: Bool = true, onReady: (() -> Void)? = nil) throws {
+    /// 启动 Unix Socket 服务，在启动时套用已持久化的「合盖不休眠」设置，并按固定间隔持续防第三方覆盖
+    public static func runDaemon(
+        enforceBootConfig: Bool = true,
+        guardInterval: TimeInterval = 2.0,
+        onReady: (() -> Void)? = nil
+    ) throws {
         signal(SIGPIPE, SIG_IGN)
         daemonStopFlag = 0
+        guardReassertCount = 0
+        lastGuardReassertAt = nil
         signal(SIGTERM) { _ in PrivilegedHelper.daemonStopFlag = 1 }
         signal(SIGINT) { _ in PrivilegedHelper.daemonStopFlag = 1 }
 
@@ -480,30 +515,61 @@ public enum PrivilegedHelper {
 
         onReady?()
 
+        let pollMs: Int32 = guardInterval > 0 ? max(20, min(500, Int32(guardInterval * 1000))) : 500
+        var lastGuardUptime = ProcessInfo.processInfo.systemUptime
+
         while daemonStopFlag == 0 {
             var pfd = pollfd(fd: serverFD, events: Int16(POLLIN), revents: 0)
-            let pr = Darwin.poll(&pfd, 1, 500)
-            if pr <= 0 { continue }
-            if (pfd.revents & Int16(POLLIN)) == 0 { continue }
-
-            let clientFD = Darwin.accept(serverFD, nil, nil)
-            if clientFD < 0 { continue }
-            handleClient(fd: clientFD)
+            let pr = Darwin.poll(&pfd, 1, pollMs)
+            if pr > 0 && (pfd.revents & Int16(POLLIN)) != 0 {
+                let clientFD = Darwin.accept(serverFD, nil, nil)
+                if clientFD >= 0 {
+                    handleClient(fd: clientFD)
+                }
+            }
+            if guardInterval > 0 {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastGuardUptime >= guardInterval {
+                    lastGuardUptime = now
+                    guardPersistedLidSleepIfNeeded()
+                }
+            }
         }
     }
 
     private static func enforcePersistedPowerOnBootAsync() {
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let cfg = readPersistedConfig(), cfg.lidSleepDisabled else { return }
-            if queryPmsetLidSleepDisabled() { return }
             // 系统刚启动时 powerd 可能需要几秒才接受 pmset 设置，循环重试至确认生效
             for _ in 0..<15 {
                 if daemonStopFlag != 0 { return }
+                guard let cfg = readPersistedConfig(), cfg.lidSleepDisabled else { return }
+                if queryPmsetLidSleepDisabled() { return }
                 if case .success(true) = applyPmsetLidSleepDisabled(true) {
                     return
                 }
                 Thread.sleep(forTimeInterval: 1.0)
             }
+        }
+    }
+
+    /// 持续防覆盖守护：仅在 power.json 明确为 lidSleepDisabled == true 时运行；
+    /// 通过零子进程 IOKit 读取检测 SleepDisabled 是否被第三方应用或电源事件意外改为 0，若被覆盖则立即重设。
+    static func guardPersistedLidSleepIfNeeded() {
+        guard let cfg = readPersistedConfig(), cfg.lidSleepDisabled else { return }
+        guard !queryPmsetLidSleepDisabled() else { return }
+        let ts = ISO8601DateFormatter().string(from: Date())
+        switch applyPmsetLidSleepDisabled(true) {
+        case .success(true):
+            guardReassertCount += 1
+            lastGuardReassertAt = Date().timeIntervalSince1970
+            fputs("[\(ts)] DisplayFocusHelper: detected external SleepDisabled=0 reset; re-applied SleepDisabled=1 (count=\(guardReassertCount))\n", stderr)
+            fflush(stderr)
+        case .success(false):
+            fputs("[\(ts)] DisplayFocusHelper: re-applied SleepDisabled=1 after external reset, but readback stayed 0\n", stderr)
+            fflush(stderr)
+        case .failure(let err):
+            fputs("[\(ts)] DisplayFocusHelper: failed to re-apply SleepDisabled=1 after external reset: \(err)\n", stderr)
+            fflush(stderr)
         }
     }
 
@@ -567,7 +633,9 @@ public enum PrivilegedHelper {
                 version: protocolVersion,
                 uid: geteuid(),
                 persistedLidSleepDisabled: persisted,
-                actualLidSleepDisabled: actual
+                actualLidSleepDisabled: actual,
+                reassertCount: guardReassertCount,
+                lastReassertAt: lastGuardReassertAt
             ), false)
 
         case "set_lid_sleep_disabled":
@@ -580,6 +648,10 @@ public enum PrivilegedHelper {
             } catch {
                 return (HelperResponse(ok: false, error: "写入持久化配置失败：\(error)"), false)
             }
+            if !disabled {
+                guardReassertCount = 0
+                lastGuardReassertAt = nil
+            }
             switch applyPmsetLidSleepDisabled(disabled) {
             case .success(let actual):
                 return (HelperResponse(
@@ -587,7 +659,9 @@ public enum PrivilegedHelper {
                     version: protocolVersion,
                     uid: geteuid(),
                     persistedLidSleepDisabled: disabled,
-                    actualLidSleepDisabled: actual
+                    actualLidSleepDisabled: actual,
+                    reassertCount: guardReassertCount,
+                    lastReassertAt: lastGuardReassertAt
                 ), false)
             case .failure(let err):
                 return (HelperResponse(ok: false, error: "\(err)"), false)
@@ -604,7 +678,9 @@ public enum PrivilegedHelper {
                         version: protocolVersion,
                         uid: geteuid(),
                         persistedLidSleepDisabled: desired,
-                        actualLidSleepDisabled: actual
+                        actualLidSleepDisabled: actual,
+                        reassertCount: guardReassertCount,
+                        lastReassertAt: lastGuardReassertAt
                     ), false)
                 case .failure(let err):
                     return (HelperResponse(ok: false, error: "\(err)"), false)
@@ -615,7 +691,9 @@ public enum PrivilegedHelper {
                 version: protocolVersion,
                 uid: geteuid(),
                 persistedLidSleepDisabled: persisted,
-                actualLidSleepDisabled: actualBefore
+                actualLidSleepDisabled: actualBefore,
+                reassertCount: guardReassertCount,
+                lastReassertAt: lastGuardReassertAt
             ), false)
 
         case "hidpi_install":

@@ -524,6 +524,82 @@ final class DisplaySafetyTests {
         PrivilegedHelper.requestDaemonStop()
         expectEqual(doneSem.wait(timeout: .now() + 3), .success)
     }
+
+    func testPrivilegedHelperActiveGuardRecoversExternalResetOnlyWhenPersistedTrue() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusGuard-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let sock = "/tmp/df-guard-\(UUID().uuidString.prefix(8)).sock"
+        let cfg = root.appendingPathComponent("power.json").path
+
+        let stateLock = NSLock()
+        var mockSleepDisabled = false
+
+        PrivilegedHelper.socketPathOverride = sock
+        PrivilegedHelper.configPathOverride = cfg
+        PrivilegedHelper.pmsetQueryOverride = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            return mockSleepDisabled
+        }
+        PrivilegedHelper.pmsetApplyOverride = { desired in
+            stateLock.lock(); mockSleepDisabled = desired; stateLock.unlock()
+            return .success(desired)
+        }
+        defer {
+            PrivilegedHelper.requestDaemonStop()
+            PrivilegedHelper.socketPathOverride = nil
+            PrivilegedHelper.configPathOverride = nil
+            PrivilegedHelper.pmsetApplyOverride = nil
+            PrivilegedHelper.pmsetQueryOverride = nil
+            _ = Darwin.unlink(sock)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let readySem = DispatchSemaphore(value: 0)
+        let doneSem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? PrivilegedHelper.runDaemon(enforceBootConfig: false, guardInterval: 0.05, onReady: { readySem.signal() })
+            doneSem.signal()
+        }
+        expectEqual(readySem.wait(timeout: .now() + 3), .success)
+
+        // 1. Enable persisted lid-closed no-sleep via IPC
+        try PrivilegedHelper.setLidSleepDisabled(true)
+        let before = PrivilegedHelper.status()
+        expectEqual(before.actualLidSleepDisabled, true)
+        expectEqual(before.persistedLidSleepDisabled, true)
+        expectEqual(before.reassertCount, 0)
+
+        // 2. Simulate third-party tool (e.g. remote desktop power policy on battery) resetting SleepDisabled = 0
+        stateLock.lock(); mockSleepDisabled = false; stateLock.unlock()
+
+        // 3. Active guard must automatically detect and restore SleepDisabled = 1
+        var recovered = false
+        for _ in 0..<40 {
+            stateLock.lock(); recovered = mockSleepDisabled; stateLock.unlock()
+            if recovered { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        expectTrue(recovered)
+        let afterGuard = PrivilegedHelper.status()
+        expectTrue(afterGuard.reassertCount >= 1)
+        expectTrue(afterGuard.lastReassertAt != nil)
+
+        // 4. Turn off persisted lid-closed no-sleep -> counter resets and guard stays passive
+        try PrivilegedHelper.setLidSleepDisabled(false)
+        let disabledStatus = PrivilegedHelper.status()
+        expectEqual(disabledStatus.persistedLidSleepDisabled, false)
+        expectEqual(disabledStatus.actualLidSleepDisabled, false)
+        expectEqual(disabledStatus.reassertCount, 0)
+
+        Thread.sleep(forTimeInterval: 0.2)
+        stateLock.lock()
+        let stayedFalse = !mockSleepDisabled
+        stateLock.unlock()
+        expectTrue(stayedFalse)
+
+        PrivilegedHelper.requestDaemonStop()
+        expectEqual(doneSem.wait(timeout: .now() + 3), .success)
+    }
 }
 
 func expectThrows<T>(_ body: @autoclosure () throws -> T) {
@@ -578,13 +654,14 @@ struct RunSafetyChecks {
         try checks.testPrivilegedHelperHexValidationAndDaemonPlist()
         try checks.testPrivilegedHelperUnixSocketRoundtripAndHiDPI()
         try checks.testPrivilegedHelperBootEnforcementReappliesPersistedNoSleep()
+        try checks.testPrivilegedHelperActiveGuardRecoversExternalResetOnlyWhenPersistedTrue()
         let live = DisplaySafety.records()
         expectTrue(UUID(uuidString: DisplayTrial.bootIdentity) != nil)
         expectFalse(live.contains { $0.identity == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" })
         expectTrue(live.allSatisfy { CGDisplayVendorNumber($0.id) != UInt32.max && CGDisplayModelNumber($0.id) != UInt32.max })
         try checkIndependentWatchdog()
         try checkConfirmedMonitor()
-        print("PASS: 31 display automation, headless, power, hotkey & privileged-helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
+        print("PASS: 32 display automation, headless, power, hotkey & privileged-helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
     }
 }
 
