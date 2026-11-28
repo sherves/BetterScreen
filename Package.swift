@@ -8,7 +8,7 @@ let package = Package(
         .executable(name: "DisplayFocusApp", targets: ["DisplayFocusApp"]),
     ],
     targets: [
-        .target(name: "DisplayCore", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("AppKit"), .linkedFramework("ColorSync")]),
+        .target(name: "DisplayCore", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("AppKit"), .linkedFramework("ColorSync"), .linkedFramework("IOKit"), .linkedFramework("Carbon")]),
         .executableTarget(name: "displayfocus", dependencies: ["DisplayCore"]),
         .executableTarget(name: "DisplayFocusApp", dependencies: ["DisplayCore"]),
     ]

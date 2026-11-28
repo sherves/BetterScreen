@@ -18,8 +18,17 @@ func usage() {
       confirm-disable            确认外屏可操作后保留此次关闭
       revert-disable             立即恢复此次关闭前的配置
       diagnose                   只读枚举在线/活动/镜像/身份/模式状态
-      enable-builtin             重新开启内建屏（自动处理“关闭”或“镜像”两种状态）
-      status                     显示内建屏状态、自动模式、记住的模式
+      enable-builtin             重新开启内建屏（自动处理“关闭”、“镜像”或“无头模式”）
+      headless on [宽x高] [--no-hidpi] [--nosleep]
+                                 开启全黑真无头模式（默认与内建屏原生分辨率一致，重启自动取消）
+      headless off               退出无头模式并恢复所有物理屏幕（无需重启）
+      headless status            查看当前无头模式与虚拟屏状态
+      nosleep on|off|status [--gui]
+                                 永久开启/关闭/查看合盖不休眠（安装免密后台服务后重启自动保持）
+      helper install|uninstall|status [--gui]
+                                 安装/卸载/查看 root 免密后台服务（仅需授权一次）
+      awake on|off|status        开启/关闭/查看防空闲息屏与休眠（无需管理员密码）
+      status                     显示内建屏、无头模式、电源及自动模式状态
       auto on|off|status         开启/本次暂停自动模式；应用启动自动开启
       forget <displayID>         忘记该外接屏记住的模式
       restore <displayID>        立即恢复该外接屏记住的模式
@@ -59,23 +68,157 @@ switch a.first {
 case "recovery-watchdog":
     guard a.count == 2 else { exit(2) }
     do { try DisplayTrial.watchdog(token: a[1]) } catch { fputs("恢复保护错误: \(error)\n", stderr); exit(1) }
+case "headless-host":
+    guard a.count == 2 else { exit(2) }
+    do { try HeadlessMode.runHost(token: a[1]) } catch { fputs("无头虚拟屏错误: \(error)\n", stderr); exit(1) }
+case "privileged-daemon":
+    do { try PrivilegedHelper.runDaemon() } catch { fputs("免密后台服务错误: \(error)\n", stderr); exit(1) }
+case "helper":
+    let sub = a.count > 1 ? a[1].lowercased() : "status"
+    let mode: PowerManager.AuthMode = a.contains("--gui") ? .osascript : .sudoOrPrompt
+    switch sub {
+    case "install", "on", "enable", "update":
+        do {
+            try PrivilegedHelper.install(initialLidSleepDisabled: nil, via: mode)
+            PowerManager.postChanged()
+            let hs = PrivilegedHelper.status()
+            print("✅ 管理员免密后台服务已安装并启动（版本 \(hs.version ?? PrivilegedHelper.protocolVersion)）")
+            if hs.persistedLidSleepDisabled == true {
+                print("   当前「合盖不休眠」已记录为永久开启，关机重启后会自动恢复生效。")
+            }
+            print("   后续在菜单栏或终端切换合盖不休眠与 HiDPI 均无需再次输入密码。")
+        } catch { fputs("错误: \(error)\n", stderr); exit(1) }
+    case "uninstall", "off", "remove":
+        do {
+            try PrivilegedHelper.uninstall(via: mode)
+            PowerManager.postChanged()
+            print("✅ 已卸载管理员免密后台服务")
+        } catch { fputs("错误: \(error)\n", stderr); exit(1) }
+    case "status":
+        let hs = PrivilegedHelper.status()
+        print("管理员免密后台服务：\(hs.running ? "运行中（版本 \(hs.version ?? "未知")）" : (hs.installed ? "已安装（未运行）" : "未安装"))")
+        print("持久化配置（\(PrivilegedHelper.configPath)）：\(hs.persistedLidSleepDisabled.map { $0 ? "永久开启合盖不休眠（重启保留）" : "永久关闭合盖不休眠" } ?? "无")")
+        print("当前生效状态：\(PowerManager.isLidSleepDisabled ? "合盖不休眠已开启 (SleepDisabled = 1)" : "正常合盖休眠 (SleepDisabled = 0)")")
+    default:
+        usage(); exit(2)
+    }
+case "headless":
+    let sub = a.count > 1 ? a[1].lowercased() : "status"
+    switch sub {
+    case "on", "start":
+        let extra = Array(a.dropFirst(2))
+        let noHiDPI = extra.contains("--no-hidpi")
+        let alsoNoSleep = extra.contains("--nosleep")
+        let useGUIAuth = extra.contains("--gui")
+        let resArg = extra.first { !$0.hasPrefix("--") }
+        var customSpec: VirtualDisplaySpec? = nil
+        if let resArg {
+            guard let parsed = VirtualDisplaySpec.parseCustom(resArg, hiDPI: !noHiDPI) else {
+                fputs("错误: 无法解析分辨率参数 \"\(resArg)\"（示例：1512x982 或 1920x1080）\n", stderr)
+                exit(2)
+            }
+            customSpec = parsed
+        }
+        do {
+            let ticket = try HeadlessMode.enter(spec: customSpec)
+            let vdLabel = ticket.virtualDisplayID.flatMap { DisplayManager.currentMode($0)?.label } ?? ticket.spec.label
+            print("✅ 全黑真无头模式已开启")
+            print("   虚拟屏：ID \(ticket.virtualDisplayID.map(String.init) ?? "-") · \(vdLabel)")
+            print("   已停用物理屏：\(ticket.disabledPhysicals.count) 台（会话级，重启 Mac 自动取消无头模式）")
+            print("   防空闲息屏：已自动开启（适配 RustDesk / 远控）")
+            if alsoNoSleep {
+                try PowerManager.setLidSleepDisabled(true, via: useGUIAuth ? .osascript : .sudoOrPrompt)
+                print("   合盖不休眠：已同步开启 (SleepDisabled = 1)")
+            } else if !PowerManager.isLidSleepDisabled {
+                print("   提示：当前未开启合盖不休眠；若需合盖继续运行，请运行 nosleep 或 displayfocus nosleep on")
+            }
+            print("   退出方式：运行 displayfocus headless off（或直接重启 Mac）")
+        } catch {
+            fputs("开启无头模式失败: \(error)\n", stderr)
+            exit(1)
+        }
+    case "off", "stop", "exit":
+        do {
+            try HeadlessMode.exit()
+            print("✅ 已退出无头模式，物理屏幕已恢复")
+        } catch {
+            fputs("退出无头模式失败: \(error)\n", stderr)
+            exit(1)
+        }
+    case "status":
+        HeadlessMode.cleanupStaleBootTickets()
+        print("无头模式：\(HeadlessMode.statusSummary) · 快捷键：\(Store.headlessHotKey?.displayString ?? "未启用")（\(Store.headlessHotKeyCountdown)秒自动生效）")
+        if let t = HeadlessMode.currentBootTicket {
+            print("  状态：\(t.state) · 虚拟屏 ID：\(t.virtualDisplayID.map(String.init) ?? "-") · 宿主进程存活：\(HeadlessMode.isHostAlive)")
+            print("  目标规格：\(t.spec.label)")
+            print("  说明：\(t.detail)")
+        }
+        print("合盖不休眠：\(PowerManager.isLidSleepDisabled ? "已开启 (SleepDisabled = 1)" : "未开启 (SleepDisabled = 0)") · 电源：\(PowerManager.powerSource.zh)")
+    default:
+        usage(); exit(2)
+    }
+case "nosleep":
+    let sub = a.count > 1 ? a[1].lowercased() : "status"
+    let mode: PowerManager.AuthMode = a.contains("--gui") ? .osascript : .sudoOrPrompt
+    switch sub {
+    case "on", "1", "enable":
+        do {
+            try PowerManager.setLidSleepDisabled(true, via: mode)
+            let hs = PrivilegedHelper.status()
+            print("✅ 已开启合盖不休眠 (SleepDisabled = 1)，合盖后屏幕熄灭但系统与 AI/远控会继续运行。")
+            if hs.running {
+                print("   持久化守护：已开启（已写入系统配置，关机重启后自动保持，后续切换免输密码）。")
+            }
+            print("   注意：装包携带前请运行 allowsleep 或 displayfocus nosleep off。")
+        } catch { fputs("错误: \(error)\n", stderr); exit(1) }
+    case "off", "0", "disable":
+        do {
+            try PowerManager.setLidSleepDisabled(false, via: mode)
+            let hs = PrivilegedHelper.status()
+            print("✅ 已恢复正常合盖休眠 (SleepDisabled = 0)\(hs.running ? "（已同步持久化，重启仍保持关闭）" : "")。")
+        } catch { fputs("错误: \(error)\n", stderr); exit(1) }
+    case "status":
+        let hs = PrivilegedHelper.status()
+        let disabled = hs.actualLidSleepDisabled ?? PowerManager.isLidSleepDisabled
+        let persistText = hs.running
+            ? (hs.persistedLidSleepDisabled == true ? " · 永久开启（重启保留）" : " · 永久关闭")
+            : " · 未安装后台守护（重启会被系统重置）"
+        print("合盖不休眠：\(disabled ? "已开启 (SleepDisabled = 1)" : "未开启 (SleepDisabled = 0)")\(persistText) · 电源：\(PowerManager.powerSource.zh)")
+    default:
+        usage(); exit(2)
+    }
+case "awake":
+    let sub = a.count > 1 ? a[1].lowercased() : "status"
+    switch sub {
+    case "on", "1":
+        KeepAwakeManager.setEnabled(true, applyLocally: false)
+        print("✅ 已开启防空闲息屏/休眠（菜单栏 DisplayFocus.app 生效，无需管理员密码）")
+    case "off", "0":
+        KeepAwakeManager.setEnabled(false, applyLocally: false)
+        print("✅ 已关闭手动防空闲息屏/休眠")
+    case "status":
+        print("防空闲息屏/休眠：\(Store.keepAwakeEnabled ? "已开启" : "未开启")\(HeadlessMode.isActive ? "（无头模式同时自动保持唤醒）" : "")")
+    default:
+        usage(); exit(2)
+    }
 case "confirm-disable":
     run { try DisplayTrial.confirm() }
 case "revert-disable":
     run { try DisplayTrial.revert() }
 case "diagnose":
     for d in DisplaySafety.records() {
-        print("id=\(d.id) identity=\(d.identity) builtin=\(d.builtin) online=\(d.online) active=\(d.active) asleep=\(d.asleep) main=\(d.main) mirror=\(d.mirror) origin=\(d.x),\(d.y) mode=\(d.width)x\(d.height) pixels=\(d.pixelWidth)x\(d.pixelHeight) hz=\(d.hz)")
+        let hw = "vendor=\(d.vendor.map { String(format: "0x%x", $0) } ?? "nil") model=\(d.model.map { String(format: "0x%x", $0) } ?? "nil") serial=\(d.serial.map(String.init) ?? "nil") hasUUID=\(d.hasUUID.map(String.init) ?? "nil")"
+        print("id=\(d.id) identity=\(d.identity) builtin=\(d.builtin) online=\(d.online) active=\(d.active) asleep=\(d.asleep) main=\(d.main) mirror=\(d.mirror) origin=\(d.x),\(d.y) mode=\(d.width)x\(d.height) pixels=\(d.pixelWidth)x\(d.pixelHeight) hz=\(d.hz) \(hw)")
     }
-    print("待确认=\(DisplayTrial.isPending) 剩余秒数=\(DisplayTrial.secondsLeft)")
+    print("合盖=\(DisplaySafety.isLidClosed) 无头模式=\(HeadlessMode.isActive) 合盖不休眠=\(PowerManager.isLidSleepDisabled) 待确认=\(DisplayTrial.isPending) 剩余秒数=\(DisplayTrial.secondsLeft)")
 case "list":
     for d in DisplayManager.displays() {
-        var t = [d.isBuiltin ? "内建" : "外接"]
+        var t = [d.isVirtual ? "虚拟屏" : (d.isBuiltin ? "内建" : "外接")]
         if d.isMain { t.append("主屏") }
         if d.mirrorsDisplay != kCGNullDirectDisplay { t.append("镜像→\(d.mirrorsDisplay)") }
         print("[\(d.id)] \(d.name)  \(d.width)×\(d.height) (像素 \(d.pixelWidth)×\(d.pixelHeight)) @ \(ModeInfo.hzText(d.refreshRate))  \(t.joined(separator: ","))")
     }
-    print("内建屏：\(DisplayManager.builtinState.zh)")
+    print("内建屏：\(DisplayManager.builtinState.zh) · 无头模式：\(HeadlessMode.statusSummary)")
 case "modes":
     guard a.count >= 2, let id = UInt32(a[1]) else { usage(); exit(2) }
     let cur = DisplayManager.currentModeID(id)
@@ -117,10 +260,26 @@ case "disable-builtin":
     } catch { fputs("关闭测试失败: \(error)\n", stderr); exit(1) }
 case "enable-builtin": run { Store.autoEnabled = false; try DisplayManager.restoreBuiltin() }
 case "status":
+    #if arch(arm64)
+    let archName = "Apple Silicon (arm64)"
+    #elseif arch(x86_64)
+    let archName = "Intel (x86_64)"
+    #else
+    let archName = "Unknown"
+    #endif
+    print("架构：\(archName) · 合盖：\(DisplaySafety.isLidClosed ? "是" : "否") · 电源：\(PowerManager.powerSource.zh)")
     print("内建屏：\(DisplayManager.builtinState.zh)\(DisplayManager.builtinID.map { "（ID \($0)）" } ?? "")")
+    print("无头模式：\(HeadlessMode.statusSummary) · 快捷键：\(Store.headlessHotKey?.displayString ?? "未启用")（\(Store.headlessHotKeyCountdown)秒自动生效）")
+    let hs = PrivilegedHelper.status()
+    let sleepActive = hs.actualLidSleepDisabled ?? PowerManager.isLidSleepDisabled
+    let persistDesc = hs.running
+        ? (hs.persistedLidSleepDisabled == true ? "永久开启·重启保留" : "永久关闭")
+        : "未安装后台服务"
+    print("合盖不休眠：\(sleepActive ? "已开启 (SleepDisabled = 1)" : "未开启 (SleepDisabled = 0)") [\(persistDesc)] · 防空闲息屏：\(Store.keepAwakeEnabled ? "开" : "关")")
+    print("管理员后台服务：\(hs.running ? "运行中（免密 · v\(hs.version ?? "?")）" : (hs.installed ? "已安装（未运行）" : "未安装（运行 displayfocus helper install 开启免密与重启保留）"))")
     print("自动模式：\(Store.autoEnabled ? "开" : "关")")
     print("自动配置：\(AutomaticDisplayPolicy.status)；独立失联监控：\(DisplayTrial.isMonitoring)")
-    print("私有 API 符号：\(DisplayManager.privateDisableAvailable ? "存在（不代表驱动支持停用）" : "不存在")")
+    print("私有 API 符号：\(DisplayManager.privateDisableAvailable ? "可用（SkyLight）" : "不存在")")
     for e in DisplayManager.externals() {
         print("[\(e.id)] \(e.name) 记住的模式：\(ModeMemory.saved(for: e.id)?.label ?? "无")")
         print("    \(SoftwareLight.setting(for: e.id).summary)")

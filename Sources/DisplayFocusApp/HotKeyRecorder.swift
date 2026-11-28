@@ -1,0 +1,336 @@
+import SwiftUI
+import AppKit
+import Carbon.HIToolbox
+import DisplayCore
+
+// MARK: - 快捷键录制控件（应用内点击后按任意组合键即可设置）
+
+struct HotKeyRecorderView: View {
+    let shortcut: HotKeyShortcut?
+    let onRecord: (HotKeyShortcut) -> Void
+    let onInvalid: (String) -> Void
+
+    @State private var isRecording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        Button {
+            if isRecording {
+                stopRecording()
+            } else {
+                startRecording()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isRecording ? "record.circle" : "keyboard")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(isRecording ? .white : Theme.accent)
+                if isRecording {
+                    Text("请按下新快捷键…（Esc 取消）")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                } else if let shortcut {
+                    Text(shortcut.displayString)
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Text("点击修改")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("未设置快捷键")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("点击录制")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isRecording ? Theme.accent : Theme.subtleFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(isRecording ? Theme.accent : Theme.cardStroke, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onDisappear { stopRecording() }
+    }
+
+    private func startRecording() {
+        isRecording = true
+        GlobalHotKeyManager.shared.setPaused(true)
+        NSApp.activate(ignoringOtherApps: true)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let code = UInt32(event.keyCode)
+            let mods = HotKeyShortcut.carbonModifiers(from: event.modifierFlags)
+            if code == UInt32(kVK_Escape) && mods == 0 {
+                stopRecording()
+                return nil
+            }
+            if HotKeyShortcut.isModifierOnlyKey(code) {
+                return nil
+            }
+            let candidate = HotKeyShortcut(keyCode: code, modifiers: mods)
+            if candidate.isValid {
+                stopRecording()
+                onRecord(candidate)
+            } else {
+                onInvalid("请搭配 ⌘ / ⌥ / ⌃ 修饰键（或使用 F1–F12 功能键）")
+            }
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+        if isRecording {
+            isRecording = false
+            GlobalHotKeyManager.shared.setPaused(false)
+        }
+    }
+}
+
+// MARK: - 快捷键触发的倒计时自动确认弹窗
+
+@MainActor
+private final class ConfirmDialogState: ObservableObject {
+    let targetEnterHeadless: Bool
+    let totalSeconds: Int
+    @Published var remaining: Int
+    @Published var progress: Double = 1.0
+
+    init(targetEnterHeadless: Bool, totalSeconds: Int) {
+        self.targetEnterHeadless = targetEnterHeadless
+        self.totalSeconds = max(1, totalSeconds)
+        self.remaining = max(1, totalSeconds)
+    }
+}
+
+private struct HeadlessConfirmContentView: View {
+    @ObservedObject var state: ConfirmDialogState
+    let onCancel: () -> Void
+    let onConfirmNow: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill((state.targetEnterHeadless ? Theme.accent : Theme.aqua).opacity(0.16))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: state.targetEnterHeadless ? "eye.slash.fill" : "eye.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundColor(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(state.targetEnterHeadless ? "即将开启全黑无头模式" : "即将退出无头模式")
+                        .font(.system(size: 15, weight: .bold))
+                    Text("\(state.remaining) 秒后自动生效，点击取消可阻止")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.orange)
+                        .monospacedDigit()
+                }
+                Spacer()
+                Text("\(state.remaining)s")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .foregroundColor(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                    .monospacedDigit()
+            }
+
+            Text(state.targetEnterHeadless
+                 ? "将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏幕（供 RustDesk 远控）。随时可再次按快捷键、运行 headless off 或重启 Mac 恢复。"
+                 : "将优先恢复所有物理屏幕（内建屏及已连外接屏），确认点亮后关闭虚拟显示器。")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule()
+                        .fill(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                        .frame(width: max(0, geo.size.width * state.progress))
+                        .animation(.linear(duration: 0.1), value: state.progress)
+                }
+            }
+            .frame(height: 6)
+
+            HStack(spacing: 10) {
+                Button(action: onCancel) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "xmark")
+                        Text("取消 (Esc)")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.subtleFill))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Theme.cardStroke, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+
+                Button(action: onConfirmNow) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark")
+                        Text("立即执行")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(state.targetEnterHeadless ? Theme.accent : Theme.aqua)
+                    )
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 390)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// 置顶浮动确认窗口控制器：超时无操作自动生效，点击取消或按 Esc 阻止切换
+@MainActor
+final class HeadlessConfirmWindowController {
+    static let shared = HeadlessConfirmWindowController()
+
+    private var panel: NSPanel?
+    private var timer: Timer?
+    private var keyMonitor: Any?
+    private var state: ConfirmDialogState?
+    private var deadline: TimeInterval = 0
+    private var onExecute: (() -> Void)?
+    private var onCancelCallback: (() -> Void)?
+
+    private init() {}
+
+    var isShowing: Bool { panel?.isVisible == true }
+
+    func present(targetEnterHeadless: Bool, seconds: Int,
+                 onExecute: @escaping () -> Void,
+                 onCancel: @escaping () -> Void) {
+        if isShowing {
+            panel?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let safeSeconds = max(1, seconds)
+        let dialogState = ConfirmDialogState(targetEnterHeadless: targetEnterHeadless, totalSeconds: safeSeconds)
+        self.state = dialogState
+        self.onExecute = onExecute
+        self.onCancelCallback = onCancel
+        self.deadline = ProcessInfo.processInfo.systemUptime + Double(safeSeconds)
+
+        let root = HeadlessConfirmContentView(
+            state: dialogState,
+            onCancel: { [weak self] in self?.cancel() },
+            onConfirmNow: { [weak self] in self?.confirmNow() }
+        )
+
+        let hosting = NSHostingController(rootView: root)
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 390, height: 215),
+            styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        p.titleVisibility = .hidden
+        p.titlebarAppearsTransparent = true
+        p.standardWindowButton(.closeButton)?.isHidden = true
+        p.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        p.standardWindowButton(.zoomButton)?.isHidden = true
+        p.isFloatingPanel = true
+        p.level = .statusBar
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.isReleasedWhenClosed = false
+        p.contentViewController = hosting
+        p.setContentSize(hosting.view.fittingSize)
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let vf = screen.visibleFrame
+            let size = p.frame.size
+            let origin = NSPoint(
+                x: vf.midX - size.width / 2,
+                y: vf.midY - size.height / 2 + 40
+            )
+            p.setFrameOrigin(origin)
+        } else {
+            p.center()
+        }
+
+        self.panel = p
+        NSApp.activate(ignoringOtherApps: true)
+        p.makeKeyAndOrderFront(nil)
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == UInt16(kVK_Escape) {
+                self?.cancel()
+                return nil
+            }
+            if event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter) {
+                self?.confirmNow()
+                return nil
+            }
+            return event
+        }
+
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    private func tick() {
+        guard let st = state else { return }
+        let left = deadline - ProcessInfo.processInfo.systemUptime
+        if left <= 0 {
+            confirmNow()
+            return
+        }
+        st.remaining = max(1, Int(ceil(left)))
+        st.progress = min(1.0, max(0.0, left / Double(st.totalSeconds)))
+    }
+
+    func cancel() {
+        let cb = onCancelCallback
+        dismiss()
+        cb?()
+    }
+
+    func confirmNow() {
+        let cb = onExecute
+        dismiss()
+        cb?()
+    }
+
+    private func dismiss() {
+        timer?.invalidate()
+        timer = nil
+        if let m = keyMonitor {
+            NSEvent.removeMonitor(m)
+            keyMonitor = nil
+        }
+        panel?.orderOut(nil)
+        panel = nil
+        state = nil
+        onExecute = nil
+        onCancelCallback = nil
+    }
+}

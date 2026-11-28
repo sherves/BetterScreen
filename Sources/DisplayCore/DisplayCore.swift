@@ -6,6 +6,7 @@ public struct DisplayInfo: Identifiable, Hashable {
     public let id: CGDirectDisplayID
     public let name: String
     public let isBuiltin: Bool
+    public let isVirtual: Bool
     public let isMain: Bool
     public let isInMirrorSet: Bool
     public let mirrorsDisplay: CGDirectDisplayID   // kCGNullDirectDisplay 表示未镜像
@@ -66,8 +67,9 @@ public enum DisplayManager {
 
     public static func info(_ id: CGDirectDisplayID) -> DisplayInfo {
         let m = CGDisplayCopyDisplayMode(id)
-        return DisplayInfo(id: id, name: name(of: id),
-            isBuiltin: CGDisplayIsBuiltin(id) != 0, isMain: CGDisplayIsMain(id) != 0,
+        let isVirtual = VirtualDisplay.isManaged(vendor: CGDisplayVendorNumber(id), model: CGDisplayModelNumber(id))
+        return DisplayInfo(id: id, name: isVirtual ? VirtualDisplay.displayName : name(of: id),
+            isBuiltin: CGDisplayIsBuiltin(id) != 0, isVirtual: isVirtual, isMain: CGDisplayIsMain(id) != 0,
             isInMirrorSet: CGDisplayIsInMirrorSet(id) != 0, mirrorsDisplay: CGDisplayMirrorsDisplay(id),
             width: m?.width ?? CGDisplayPixelsWide(id), height: m?.height ?? CGDisplayPixelsHigh(id),
             pixelWidth: m?.pixelWidth ?? 0, pixelHeight: m?.pixelHeight ?? 0, refreshRate: m?.refreshRate ?? 0)
@@ -75,7 +77,7 @@ public enum DisplayManager {
 
     public static func displays() -> [DisplayInfo] { onlineDisplayIDs().map(info) }
     public static func builtin() -> DisplayInfo? { displays().first { $0.isBuiltin } }
-    public static func externals() -> [DisplayInfo] { displays().filter { !$0.isBuiltin } }
+    public static func externals() -> [DisplayInfo] { displays().filter { !$0.isBuiltin && !$0.isVirtual } }
 
     // MARK: 模式
     static func rawModes(_ id: CGDirectDisplayID) -> [CGDisplayMode] {
@@ -148,8 +150,11 @@ public enum DisplayManager {
     private static let enableFn: EnableFn? = {
         for path in ["/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
                      "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"] {
-            if let h = dlopen(path, RTLD_NOW), let s = dlsym(h, "CGSConfigureDisplayEnabled") {
-                return unsafeBitCast(s, to: EnableFn.self)
+            guard let h = dlopen(path, RTLD_NOW) else { continue }
+            for symbol in ["CGSConfigureDisplayEnabled", "SLSConfigureDisplayEnabled"] {
+                if let s = dlsym(h, symbol) {
+                    return unsafeBitCast(s, to: EnableFn.self)
+                }
             }
         }
         return nil
@@ -171,16 +176,17 @@ public enum DisplayManager {
             if panels.contains(where: { $0.mirror != 0 }) { return .mirrored }
             if panels.contains(where: { $0.active }) { return .enabled }
             if !panels.isEmpty { return .disabled }
+            if DisplayTrial.hasRecoverableTicket || HeadlessMode.hasRecoverableTicket { return .disabled }
             return .unknown
         }
         set { Store.defaults.set(newValue.rawValue, forKey: stateKey) }
     }
 
     /// Low-level operation is internal; all disabling goes through the independent recovery guard.
-    static func configureEnabled(_ id: CGDirectDisplayID, _ on: Bool) throws {
+    static func configureEnabled(_ id: CGDirectDisplayID, _ on: Bool, permanent: Bool = false) throws {
         guard let fn = enableFn else { throw DisplayError.privateAPIUnavailable }
         notifySelfChange()
-        try configure("CGSConfigureDisplayEnabled", permanent: false) { fn($0, id, on) }
+        try configure("CGSConfigureDisplayEnabled", permanent: permanent) { fn($0, id, on) }
     }
     public static func setEnabled(_ id: CGDirectDisplayID, _ on: Bool) throws {
         guard DisplaySafety.records().contains(where: { $0.id == id && $0.builtin }) else { throw DisplayError.noBuiltin }
@@ -191,32 +197,77 @@ public enum DisplayManager {
     }
     public static func enableBuiltin() throws {
         Store.defaults.removeObject(forKey: "DisplayFocus.confirmedDisable")
-        let expected = DisplayTrial.recoveryBuiltinIdentity ??
-            (try? DisplaySafety.recoveryPanel(DisplaySafety.records(), expectedIdentity: nil).identity)
-        guard let identity = expected else { throw DisplayError.noBuiltin }
+        let expectedPanel = DisplayTrial.recoveryBuiltinRecord ?? HeadlessMode.recoveryBuiltinRecord
+        let initialRecords = DisplaySafety.records()
+        let expected = expectedPanel?.identity ?? DisplayTrial.recoveryBuiltinIdentity ??
+            (try? DisplaySafety.recoveryPanel(initialRecords, expectedIdentity: nil).identity)
+        let savedID = builtinID
+        let hasHeadlessSavedFallback = expected == nil &&
+            !DisplaySafety.headlessRecoveryCandidateIDs(
+                records: initialRecords, expectedIdentity: nil, expectedPanel: nil, savedBuiltinID: savedID).isEmpty
+        guard expected != nil || hasHeadlessSavedFallback else { throw DisplayError.noBuiltin }
         let start = ProcessInfo.processInfo.systemUptime
         var nextRequest: TimeInterval = 0
+        var attempt = 0
         while ProcessInfo.processInfo.systemUptime - start < 20 {
-            // Always resolve the current ID from the known panel UUID. During HDMI hotplug,
-            // CGDisplayIsBuiltin can temporarily be true for a virtual copy of the external.
-            if let panel = try? DisplaySafety.recoveryPanel(DisplaySafety.records(), expectedIdentity: identity) {
-                if panel.usable && panel.mirror == 0 {
+            // Always resolve the current ID from the known panel UUID (or Apple Silicon offline hardware identity).
+            // During HDMI hotplug, CGDisplayIsBuiltin can temporarily be true for a virtual copy of the external.
+            let records = DisplaySafety.records()
+            if let panel = try? DisplaySafety.recoveryPanel(records, expectedIdentity: expected, expectedPanel: expectedPanel) {
+                let onlineDisplays = records.filter(\.online)
+                let allOnlineAsleep = !onlineDisplays.isEmpty && onlineDisplays.allSatisfy(\.asleep)
+                if panel.mirror == 0 && (panel.usable || (panel.online && panel.active && panel.asleep && allOnlineAsleep)) {
                     builtinID = panel.id; builtinState = .enabled; return
                 }
                 let now = ProcessInfo.processInfo.systemUptime
                 if now >= nextRequest {
                     if panel.mirror != 0 { try stopMirroring() }
+                    attempt += 1
                     // Retry only this panel while WindowServer replaces temporary display IDs.
-                    try? configureEnabled(panel.id, true)
+                    // Try session-level first; on later retries also try permanent enable in case a prior permanent state persists.
+                    let succeeded: Bool
+                    do {
+                        try configureEnabled(panel.id, true, permanent: attempt >= 3)
+                        succeeded = true
+                    } catch {
+                        succeeded = false
+                    }
+                    if succeeded && DisplaySafety.isLidClosed {
+                        builtinID = panel.id; builtinState = .disabled; return
+                    }
                     nextRequest = ProcessInfo.processInfo.systemUptime + 3
+                }
+            } else {
+                // On Apple Silicon, unplugging the last external display while the built-in panel is disabled
+                // puts WindowServer into headless fallback and omits the built-in display from CGSGetDisplayList.
+                // Issue CGSConfigureDisplayEnabled(savedPanelID, true) to exit headless mode, then confirm by UUID.
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= nextRequest {
+                    let candidates = DisplaySafety.headlessRecoveryCandidateIDs(
+                        records: records, expectedIdentity: expected, expectedPanel: expectedPanel, savedBuiltinID: savedID)
+                    if !candidates.isEmpty {
+                        attempt += 1
+                        var anySucceeded = false
+                        for cid in candidates {
+                            do {
+                                try configureEnabled(cid, true, permanent: attempt >= 3)
+                                anySucceeded = true
+                            } catch {}
+                        }
+                        if anySucceeded && DisplaySafety.isLidClosed {
+                            builtinState = .disabled; return
+                        }
+                        nextRequest = ProcessInfo.processInfo.systemUptime + 2
+                    }
                 }
             }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        throw SafetyError.refused("20秒内未确认指定内屏UUID恢复；没有使用主屏或临时外屏替代内屏")
+        throw SafetyError.refused("20秒内未确认指定内屏恢复；没有使用主屏或临时外屏替代内屏")
     }
     public static func restoreBuiltin() throws {
-        if DisplayTrial.hasManagedTicket { try DisplayTrial.revert(); return }
+        if HeadlessMode.hasRecoverableTicket { try HeadlessMode.exit(); return }
+        if DisplayTrial.hasRecoverableTicket { try DisplayTrial.revert(); return }
         try enableBuiltin()
     }
     /// No mirror fallback: failure must leave recoverable independent desktops.
@@ -225,9 +276,24 @@ public enum DisplayManager {
         try disableBuiltin()
         return builtinState
     }
+    static func makeMainAny(_ id: UInt32) throws {
+        let records = DisplaySafety.records()
+        guard let target = records.first(where: { $0.id == id && $0.usable && $0.mirror == 0 }) else {
+            throw DisplayError.notFound(id)
+        }
+        if target.main { return }
+        notifySelfChange()
+        try configure("设置主屏", permanent: false) { cfg in
+            for d in records where d.active {
+                let e = CGConfigureDisplayOrigin(cfg, d.id, d.x - target.x, d.y - target.y)
+                if e != .success { return e }
+            }
+            return .success
+        }
+    }
     static func makeMain(_ id: UInt32) throws {
         let records = DisplaySafety.records()
-        guard let target = records.first(where: { $0.id == id && !$0.builtin && $0.usable && $0.mirror == 0 }) else {
+        guard let target = records.first(where: { $0.id == id && !$0.builtin && !$0.isVirtual && $0.usable && $0.mirror == 0 }) else {
             throw DisplayError.noExternal
         }
         if target.main { return }
@@ -265,7 +331,18 @@ public enum DisplayManager {
             }
             return .success
         }
-        let restored = DisplaySafety.records()
+        var restored = DisplaySafety.records()
+        for _ in 0..<10 {
+            let allPresent = before.filter(\.active).allSatisfy { old in restored.contains { $0.identity == old.identity } }
+            let settled = before.filter(\.active).allSatisfy { old in
+                guard let current = restored.first(where: { $0.identity == old.identity }) else { return !old.builtin }
+                let layoutOK = !allPresent || (current.main == old.main && current.x == old.x && current.y == old.y)
+                return current.usable && old.sameMode(as: current) && current.mirror == 0 && layoutOK
+            }
+            if settled { break }
+            Thread.sleep(forTimeInterval: 0.1)
+            restored = DisplaySafety.records()
+        }
         for old in before where old.active {
             // A physically unplugged external cannot be restored, but builtin must remain usable.
             guard let current = restored.first(where: { $0.identity == old.identity }) else {

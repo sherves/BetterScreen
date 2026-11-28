@@ -18,10 +18,23 @@ final class Model: ObservableObject {
     @Published var hidpiInstalled = false
     @Published var light = LightSetting(scene: .day)
     @Published var allScales: [ScaleOption] = []     // 全部缩放选项（无 HiDPI 时用于“普通分辨率”）
+    @Published var showAllScales = false
     @Published var lastAuto = ""
     @Published var textSizeGlobal = "DEFAULT"
     @Published var trialSeconds = 0
     @Published var trialPending = false
+    @Published var headlessActive = false
+    @Published var headlessSummary = "未开启"
+    @Published var lidSleepDisabled = false
+    @Published var persistedLidSleepDisabled: Bool? = nil
+    @Published var helperInstalled = false
+    @Published var helperRunning = false
+    @Published var helperVersion: String? = nil
+    @Published var powerSource: PowerSource = .unknown
+    @Published var keepAwakeOn = false
+    @Published var headlessHotKey: HotKeyShortcut? = nil
+    @Published var headlessHotKeyDelay = 5
+    @Published var busyAction: String? = nil
     private var recoveryTimer: Timer?
     private var tokens: [NSObjectProtocol] = []
 
@@ -50,31 +63,86 @@ final class Model: ObservableObject {
         tokens.append(DistributedNotificationCenter.default().addObserver(forName: SoftwareLight.changedDistributed, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in SoftwareLight.reapplyAll(); self?.loadModes() }
         })
-        // 唤醒后系统会重置 gamma
+        // CLI 修改了无头模式或电源/保持唤醒设置 → 立即同步状态
+        tokens.append(DistributedNotificationCenter.default().addObserver(forName: HeadlessMode.changedDistributed, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        })
+        tokens.append(DistributedNotificationCenter.default().addObserver(forName: PowerManager.changedDistributed, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in KeepAwakeManager.syncWithPreference(); self?.refreshPowerState() }
+        })
+        // 唤醒后系统会重置 gamma；同时若后台免密服务已启用，校验持久化合盖不休眠状态
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-            tokens.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
-                Task { @MainActor in
+            tokens.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     SoftwareLight.reapplyAll()
+                    await Task.detached(priority: .utility) {
+                        PowerManager.syncPersistedIfNeeded()
+                    }.value
+                    self?.refreshPowerState()
                 }
             })
         }
         do { try LoginAgent.ensureEnabled() }
         catch { message = "登录启动设置失败：\(error)" }
+        Task { @MainActor [weak self] in
+            await Task.detached(priority: .utility) {
+                PowerManager.syncPersistedIfNeeded()
+            }.value
+            self?.refreshPowerState()
+        }
+        KeepAwakeManager.syncWithPreference()
+        GlobalHotKeyManager.shared.onHeadlessHotKey = { [weak self] in
+            self?.handleHeadlessHotKeyTriggered()
+        }
+        GlobalHotKeyManager.shared.register(Store.headlessHotKey)
         AutoController.shared.start()
         SoftwareLight.reapplyAll()
+    }
+    var helperNeedsUpdate: Bool {
+        helperRunning && helperVersion != PrivilegedHelper.protocolVersion
+    }
+    var helperStatusText: String {
+        if helperRunning {
+            return helperNeedsUpdate ? "运行中（建议更新至 \(PrivilegedHelper.protocolVersion)）" : "运行中（开机自启 · 免密）"
+        }
+        return helperInstalled ? "已安装（未运行）" : "未安装"
+    }
+    var lidSleepPersistenceText: String {
+        if helperRunning, let persisted = persistedLidSleepDisabled {
+            return persisted ? "永久开启（重启自动保持）" : "永久关闭（正常合盖休眠）"
+        }
+        if let persisted = persistedLidSleepDisabled {
+            return persisted ? "已记录开启（需运行后台服务生效）" : "已记录关闭"
+        }
+        return "未启用持久化（重启会被系统重置）"
+    }
+    func refreshPowerState() {
+        let hs = PrivilegedHelper.status()
+        helperInstalled = hs.installed
+        helperRunning = hs.running
+        helperVersion = hs.version
+        persistedLidSleepDisabled = hs.persistedLidSleepDisabled
+        lidSleepDisabled = hs.actualLidSleepDisabled ?? PowerManager.isLidSleepDisabled
+        powerSource = PowerManager.powerSource
+        keepAwakeOn = Store.keepAwakeEnabled
+        headlessHotKey = Store.headlessHotKey
+        headlessHotKeyDelay = Store.headlessHotKeyCountdown
     }
     func refresh() {
         displays = DisplayManager.displays()
         builtinState = DisplayManager.builtinState
+        headlessActive = HeadlessMode.isActive
+        headlessSummary = HeadlessMode.statusSummary
         autoOn = AutoController.shared.enabled
         loginOn = LoginAgent.isInstalled
+        refreshPowerState()
         let previousAuto = lastAuto
         lastAuto = AutoController.shared.lastMessage
         textSizeGlobal = TextSize.currentGlobal()
         if message.isEmpty || message == previousAuto { message = lastAuto }
         if selected == nil || !displays.contains(where: { $0.id == selected }) {
-            selected = displays.first(where: { !$0.isBuiltin })?.id ?? displays.first?.id
+            selected = displays.first(where: { $0.isVirtual })?.id ?? displays.first(where: { !$0.isBuiltin })?.id ?? displays.first?.id
         }
         loadModes()
     }
@@ -107,11 +175,24 @@ final class Model: ObservableObject {
     func select(_ id: CGDirectDisplayID) { selected = id; loadModes() }
     var selectedDisplay: DisplayInfo? { displays.first { $0.id == selected } }
     var hasHiDPI: Bool { scales.contains { $0.hiDPI } }
-    /// 有 HiDPI 时：HiDPI + 原生；否则：全部普通分辨率
-    var visibleScales: [ScaleOption] { hasHiDPI ? scales : allScales.filter { !$0.hiDPI } }
+    var hasHiddenNonHiDPI: Bool { hasHiDPI && allScales.count > scales.count }
+    /// 有 HiDPI 时默认显示 HiDPI + 原生，可展开查看全部普通分辨率；否则显示全部普通分辨率
+    var visibleScales: [ScaleOption] {
+        if hasHiDPI { return showAllScales ? allScales : scales }
+        return allScales.filter { !$0.hiDPI }
+    }
+    var architectureLabel: String {
+        #if arch(arm64)
+        return "Apple Silicon (arm64)"
+        #elseif arch(x86_64)
+        return "Intel (x86_64)"
+        #else
+        return "Unknown"
+        #endif
+    }
     var headerSubtitle: String {
         guard let d = selectedDisplay else { return "未检测到显示器" }
-        var parts = [d.isBuiltin ? "内建显示器" : "外接显示器"]
+        var parts = [d.isVirtual ? "虚拟显示器（无头模式）" : (d.isBuiltin ? "内建显示器" : "外接显示器")]
         if let c = current {
             parts.append("\(c.width)×\(c.height)")
             parts.append(ModeInfo.hzText(c.refreshRate))
@@ -119,9 +200,12 @@ final class Model: ObservableObject {
         return parts.joined(separator: " · ")
     }
     var statusLine: String {
+        if headlessActive {
+            return "全黑无头模式 · 合盖不休眠\(lidSleepDisabled ? "开" : "关")"
+        }
         let b: String
         switch builtinState { case .enabled: b = "内建屏开启"; case .disabled: b = "内建屏逻辑停用"; case .mirrored: b = "内建屏镜像中"; case .unknown: b = "内建屏状态未知" }
-        return "\(b) · 自动模式\(autoOn ? "开" : "关")"
+        return "\(b) · 自动\(autoOn ? "开" : "关") · 合盖不休眠\(lidSleepDisabled ? "开" : "关")"
     }
     var version: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "开发版"
@@ -188,7 +272,168 @@ final class Model: ObservableObject {
         message = "已恢复软件调整"
     }
     var canUseExternalOnly: Bool {
-        !trialPending && DisplayManager.privateDisableAvailable && DisplayTrial.automaticAllowed
+        !trialPending && !headlessActive && DisplayManager.privateDisableAvailable && DisplayTrial.automaticAllowed
+    }
+    var canToggleHeadless: Bool {
+        busyAction == nil && !trialPending && VirtualDisplay.isAvailable && DisplayManager.privateDisableAvailable
+    }
+    func toggleHeadless() {
+        if headlessActive { exitHeadless() } else { enterHeadless() }
+    }
+    func enterHeadless() {
+        guard busyAction == nil else { return }
+        busyAction = "headless"
+        message = "正在创建原生分辨率虚拟屏并关闭实体屏幕…"
+        Task.detached(priority: .userInitiated) {
+            do {
+                let t = try HeadlessMode.enter()
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.message = "已开启全黑无头模式（\(t.spec.label)）；退出或重启自动恢复"
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.message = "开启无头模式失败：\(error)"
+                    self.refresh()
+                }
+            }
+        }
+    }
+    func exitHeadless() {
+        guard busyAction == nil else { return }
+        busyAction = "headless"
+        message = "正在恢复物理屏幕并关闭虚拟屏…"
+        Task.detached(priority: .userInitiated) {
+            do {
+                try HeadlessMode.exit()
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.message = "已退出无头模式，物理屏幕已恢复"
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.message = "退出无头模式失败：\(error)"
+                    self.refresh()
+                }
+            }
+        }
+    }
+    func setLidSleepDisabled(_ disabled: Bool) {
+        guard busyAction == nil else { return }
+        busyAction = "nosleep"
+        let alreadyPasswordless = helperRunning
+        message = alreadyPasswordless
+            ? (disabled ? "正在永久开启合盖不休眠…" : "正在恢复正常合盖休眠…")
+            : "首次需授权一次以安装免密后台服务（后续免密且重启保留）…"
+        Task.detached(priority: .userInitiated) {
+            do {
+                try PowerManager.setLidSleepDisabled(disabled, via: .osascript)
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.refreshPowerState()
+                    if disabled {
+                        self.message = self.helperRunning
+                            ? "已永久开启合盖不休眠（重启保留 · 后续免密切换）；装包前记得关闭"
+                            : "已开启合盖不休眠 (SleepDisabled = 1)；装包前记得关闭"
+                    } else {
+                        self.message = self.helperRunning
+                            ? "已关闭合盖不休眠（已同步持久化，重启仍保持关闭）"
+                            : "已恢复正常合盖休眠 (SleepDisabled = 0)"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.message = "\(error)"
+                    self.refreshPowerState()
+                }
+            }
+        }
+    }
+    func installPrivilegedHelper() {
+        guard busyAction == nil else { return }
+        busyAction = "helper"
+        message = "请在弹窗中授权一次以安装管理员后台服务（之后永久免密且重启自动保持合盖不休眠）…"
+        Task.detached(priority: .userInitiated) {
+            do {
+                try PrivilegedHelper.install(initialLidSleepDisabled: nil, via: .osascript)
+                PowerManager.postChanged()
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.refreshPowerState()
+                    self.message = self.lidSleepDisabled
+                        ? "管理员后台服务已就绪：后续切换免密，且当前「合盖不休眠」已设为永久保留"
+                        : "管理员后台服务已就绪：后续切换合盖不休眠与 HiDPI 无需再输入密码"
+                }
+            } catch {
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.message = "\(error)"
+                    self.refreshPowerState()
+                }
+            }
+        }
+    }
+    func uninstallPrivilegedHelper() {
+        guard busyAction == nil else { return }
+        busyAction = "helper"
+        message = "正在卸载管理员后台服务…"
+        Task.detached(priority: .userInitiated) {
+            do {
+                try PrivilegedHelper.uninstall(via: .osascript)
+                PowerManager.postChanged()
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.refreshPowerState()
+                    self.message = "已卸载管理员后台服务；合盖不休眠将不再在重启后自动恢复"
+                }
+            } catch {
+                await MainActor.run {
+                    self.busyAction = nil
+                    self.message = "\(error)"
+                    self.refreshPowerState()
+                }
+            }
+        }
+    }
+    func setKeepAwake(_ on: Bool) {
+        KeepAwakeManager.setEnabled(on, applyLocally: true)
+        keepAwakeOn = Store.keepAwakeEnabled
+        message = on ? "已开启防空闲息屏/休眠（无需管理员密码）" : "已关闭手动防空闲息屏/休眠"
+    }
+    func setHeadlessHotKey(_ shortcut: HotKeyShortcut?) {
+        Store.headlessHotKey = shortcut
+        headlessHotKey = Store.headlessHotKey
+        GlobalHotKeyManager.shared.register(headlessHotKey)
+        if let sc = headlessHotKey {
+            message = "无头模式全局快捷键已更新为 \(sc.displayString)"
+        } else {
+            message = "已停用无头模式全局快捷键"
+        }
+    }
+    func setHeadlessHotKeyDelay(_ seconds: Int) {
+        Store.headlessHotKeyCountdown = seconds
+        headlessHotKeyDelay = Store.headlessHotKeyCountdown
+        message = "快捷键确认倒计时已设为 \(headlessHotKeyDelay) 秒（超时自动生效）"
+    }
+    func handleHeadlessHotKeyTriggered() {
+        guard busyAction == nil, !trialPending else { return }
+        let enterTarget = !HeadlessMode.isActive
+        HeadlessConfirmWindowController.shared.present(
+            targetEnterHeadless: enterTarget,
+            seconds: Store.headlessHotKeyCountdown,
+            onExecute: { [weak self] in
+                guard let self else { return }
+                if enterTarget { self.enterHeadless() } else { self.exitHeadless() }
+            },
+            onCancel: { [weak self] in
+                self?.message = enterTarget ? "已取消开启无头模式" : "已取消退出无头模式"
+            }
+        )
     }
     func useExternalOnly() {
         AutoController.shared.enabled = true

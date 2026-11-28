@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.8.1 — 2026-11-28
+
+- Fix first-click lag/miss when enabling **Lid-Closed No-Sleep (`合盖不休眠`)** before the root helper is installed:
+  - Remove `launchctl kickstart -k` after `launchctl bootstrap system`, which previously killed the freshly spawned daemon 2ms after startup and caused a 5-second `ThrottleInterval` hang right after password entry.
+  - Apply `/usr/bin/pmset -a disablesleep 1|0` directly inside the root install transaction so the very first click activates immediately (~0.3s) without needing a second click.
+  - Skip redundant boot `pmset` call when `SleepDisabled` already matches `power.json`.
+- Switch `PowerManager.isLidSleepDisabled` and `PowerManager.powerSource` to fast zero-subprocess IOKit readback (`IOPMrootDomain` / `IOPSCopyPowerSourcesInfo`) with `pmset` fallback, eliminating repeated background `pmset` process spawns, and refresh power state on menu bar popover `.onAppear`.
+
+## 0.8.0 — 2026-11-28
+
+- Add **Passwordless Root LaunchDaemon Helper (`com.holmes.displayfocus.helper`)**: one-time administrator authorization installs a locked-down `root:wheel` privileged helper at `/Library/PrivilegedHelperTools/com.holmes.displayfocus.helper` + `/Library/LaunchDaemons/com.holmes.displayfocus.helper.plist` communicating over a `root:admin` (`0660`) Unix domain socket with `getpeereid` peer-UID verification and a strict JSON action allowlist (no arbitrary shell execution).
+- Make **Lid-Closed No-Sleep (`合盖不休眠`) truly permanent across shutdown and reboot**: toggling `合盖不休眠` persists `/Library/Application Support/DisplayFocus/power.json`, and the root LaunchDaemon automatically re-applies `pmset -a disablesleep 1` at every boot (with early-boot `powerd` settle retry) and on app start/wake, while keeping All-Black True Headless Mode strictly session-only so reboot always recovers screens.
+- Make subsequent **Lid-Closed No-Sleep (`nosleep` / `allowsleep` / menu bar toggle)** and **HiDPI override (`install` / `remove`)** operations completely passwordless once the helper service is installed.
+- Add `displayfocus helper install|uninstall|status` CLI commands, in-app one-click install/update/uninstall controls in Overview and Settings, and 3 new unit tests verifying Unix socket IPC, HiDPI path validation, and boot-time persistence enforcement (31 checks total).
+
+## 0.7.0 — 2026-11-26
+
+- Add **All-Black True Headless Mode** (`headless on|off|status` CLI + menu bar toggle + global hotkey): spawns a native CoreGraphics `CGVirtualDisplay` matching the MacBook's native built-in resolution (e.g., `1512×982 HiDPI / 3024×1964` for RustDesk remote control), sets it as main, holds system keep-awake assertions, and disables all physical displays (built-in + connected externals) at `.forSession` scope.
+- Guarantee **reboot-cancels-headless**: headless tickets are bound to `kern.bootsessionuuid`, `headless-host` runs as a non-persistent detached process (`setsid()` + `SIGHUP` ignored so closing Terminal/SSH keeps it alive), and `.forSession` display disables automatically vanish on reboot. Exiting via `headless off`, menu bar, or hotkey restores physical displays first before destroying the virtual display.
+- Integrate **Lid-Closed No-Sleep (`pmset SleepDisabled`)** and **Zero-Password Keep-Awake (`IOPMAssertion`)** into both `DisplayFocus.app` and `displayfocus` CLI (`nosleep on|off|status`, `awake on|off|status`).
+- Add **Global Hotkey + Auto-Confirm Countdown Dialog**: Carbon `RegisterEventHotKey` global shortcut (default `⌃⌥⌘H`, customizable & recordable inside Settings, zero Accessibility permission needed) pops up an always-on-top countdown confirmation window (default 5s, configurable 3/5/8/10s) that auto-executes if left untouched or blocks cleanly when clicking Cancel / pressing `Esc`.
+- Add 5 new unit test suites covering `PowerManager`, `VirtualDisplaySpec`, virtual-display isolation from external-only automation, reboot-scoped headless tickets, and hotkey validation/persistence (28 checks total).
+
+## 0.6.1 — 2026-11-25
+
+- Fix Apple Silicon physical HDMI unplug recovery when WindowServer enters headless fallback mode: when the last active external monitor is unplugged while the built-in display is disabled, macOS spawns a synthetic virtual display (`0x756e6b6e`/`0x76697274`) and temporarily omits the built-in display ID from `CGSGetDisplayList`.
+- Add `headlessRecoveryCandidateIDs` (via `CGDisplayGetDisplayIDFromUUID` and the boot-scoped ticket's saved physical panel ID, strictly excluding occupied external/synthetic IDs) so `enableBuiltin()` issues `CGSConfigureDisplayEnabled(panelID, true)` to exit headless fallback and then verifies the exact physical panel UUID returns online and usable.
+- Recognize an omitted built-in panel after a disable ticket (`armed` / `monitoring` / `recoveryFailed`) in `builtinState`, `restoreBuiltin()`, and `AutoController`, preventing missed recovery if the panel is absent from `CGSGetDisplayList`.
+- Add 2 new unit tests covering Apple Silicon headless-fallback recovery and `recoveryFailed` ticket recovery (23 checks total).
+
+## 0.6.0 — 2026-11-24
+
+- Add native Apple Silicon (`arm64`) build and compatibility.
+- Fix Apple Silicon built-in recovery when `CGDisplayCreateUUIDFromDisplayID` returns `nil` while the built-in display is disabled, matching the exact offline built-in panel by saved `vendor` / `model` / `serial` while rejecting online/virtual/external outputs.
+- Add `SLSConfigureDisplayEnabled` and `SLSGetDisplayList` symbol fallbacks alongside `CGS*`.
+- Prioritize emergency built-in recovery (external loss or missing watchdog) ahead of the 60-second automatic-disable retry cooldown.
+- Add IOKit `AppleClamshellState` detection to avoid fighting native MacBook clamshell mode, plus sleep/wake re-evaluation and display-sleep-safe recovery checks.
+- Add a Resolution tab toggle to show all standard non-HiDPI resolutions when native HiDPI modes are present, and display architecture and clamshell status in CLI/GUI diagnostics.
+- Pass 21 automation checks (including Apple Silicon offline-panel recovery tests), release builds, GUI smoke test, and live CLI disable/monitor/enable/revert readback on Apple M6 / macOS 27.2.1.
+
 ## 0.5.0 — 2026-11-08 (published 2026-11-13)
 
 - Default to persistent automatic external-only operation after login/app start.

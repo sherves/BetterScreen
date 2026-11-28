@@ -1,5 +1,42 @@
 # Validation and remaining work
 
+## 0.8.1 — 2026-11-28 (First-Click Helper Install Fix & Zero-Subprocess Power Readback)
+
+- Diagnosed real-world first-click delay from unified system logs on Apple M6 / macOS 27.2.1: `launchctl kickstart -k` killed the newly bootstrapped helper 2ms after launch, triggering a 5-second `ThrottleInterval` delay right after Touch ID / password authentication.
+- Removed `kickstart -k`, applied `pmset -a disablesleep` directly inside the root install script, switched `PowerManager` status reads to IOKit (`IOPMrootDomain` / `IOPSCopyPowerSourcesInfo`), added install-script regression assertions to the 31 automated checks, and verified live passwordless IPC with the running `com.holmes.displayfocus.helper` LaunchDaemon (`root:admin 0660`).
+
+## 0.8.0 — 2026-11-28 (Permanent Lid No-Sleep & Passwordless Root LaunchDaemon Helper)
+
+- Added 3 new unit test suites for `PrivilegedHelper`: strict lowercase-hex HiDPI ID validation and LaunchDaemon plist generation, full real POSIX `AF_UNIX` client↔daemon IPC roundtrip (`ping`, `set_lid_sleep_disabled`, `sync_lid_sleep`, HiDPI install/remove, path-traversal rejection, `getpeereid` authorization), and simulated-reboot boot enforcement verifying the daemon automatically re-applies `SleepDisabled = 1` from `power.json`.
+- 31 automated checks + independent deadline/persistent-monitor fixtures, native `arm64` release build (SwiftPM + `swiftc`), and strict ad-hoc signature verification passed on Apple M6 / macOS 27.2.1.
+- Live root LaunchDaemon installation requires one-time owner Touch ID/password authorization; real reboot persistence should be confirmed by the owner after authorizing once.
+
+## 0.7.0 — 2026-11-26 (All-Black True Headless Mode, Lid No-Sleep, Global Hotkey)
+
+- Added 5 unit test suites (`PowerManager`, `VirtualDisplaySpec`, managed virtual display isolation from external-only automation, reboot-scoped `HeadlessTicket` expiry & builtin recovery, and `HotKeyShortcut` validation/formatting/persistence) — 28 automated checks + independent deadline/persistent-monitor process fixtures pass without mutating live displays or real preferences.
+- Verified `CGVirtualDisplay`, `CGVirtualDisplayDescriptor`, `CGVirtualDisplaySettings`, and `CGVirtualDisplayMode` Objective-C runtime class availability and exact method type encodings on Apple M6 / macOS 27.2.1 (`arm64`), and verified native `arm64` release build + strict ad-hoc signature.
+
+## 0.6.1 — 2026-11-25 (Apple Silicon physical HDMI unplug fix)
+
+- Reproduced and diagnosed live on Apple M6 / macOS 27.2.1 after owner physically unplugged HDMI while built-in display was disabled:
+  - WindowServer entered headless fallback mode (`CGSGetDisplayList` returned only a single synthetic virtual display `0x756e6b6e`/`0x76697274`, omitting the disabled built-in panel ID completely and returning `-1` for direct `CGDisplay*` attribute queries on it).
+  - Verified live in that exact headless state that `CGSConfigureDisplayEnabled(cfg, savedBuiltinID, true)` (`.forSession`) returned `0` and immediately restored the built-in Liquid Retina XDR panel (`online=true, active=true, 1512×982@120Hz`, UUID restored) and removed the synthetic virtual placeholder.
+- Updated `enableBuiltin()`, `builtinState`, `restoreBuiltin()`, and `AutoController` to handle headless-omitted built-in panels safely and verified all 23 automated safety checks + independent watchdog fixtures + native `arm64` release build.
+
+## 0.6.0 — 2026-11-24 (Apple Silicon)
+
+- Test machine: Apple M6 MacBook Pro (`arm64`), macOS 27.2.1 (26B7131), built-in Liquid Retina XDR 1512×982 (3024×1964) @ 120Hz and external 27G5 2560×1440 @ 144Hz.
+- Native `arm64` release build (both `scripts/build.sh` via SwiftPM and `scripts/build-swiftc.sh`), strict ad-hoc signature verification, and 21 automation checks plus independent deadline/persistent-monitor fixtures passed.
+- Verified root cause of 0.5.0 failure on Apple Silicon: while `CGSConfigureDisplayEnabled(..., false)` succeeds, `CGDisplayCreateUUIDFromDisplayID` returns `nil` for the offline built-in display while `CGDisplayVendorNumber`, `CGDisplayModelNumber`, `CGDisplaySerialNumber`, and `CGDisplayIsBuiltin` remain intact.
+- Live CLI readback on Apple M6 verified:
+  - `disable-builtin` promoted 27G5 to main at 2560×1440@144Hz, disabled the built-in panel (`online=false, active=false, hasUUID=false`), and reported `内建屏：逻辑停用`.
+  - `confirm-disable` transitioned the independent `DisplayFocusRecovery recovery-watchdog` process into `monitoring` state (`独立失联监控：true`).
+  - `enable-builtin` recovered the offline UUID-less built-in panel back to `online=true, active=true, 1512×982@120Hz, hasUUID=true` and exited the watchdog cleanly.
+  - `disable-builtin` followed by `revert-disable` restored the prior layout snapshot (built-in back as main, 27G5 preserved at 2560×1440@144Hz).
+  - Software gamma transfer table read/write (`CGGetDisplayTransferByTable` / `CGSetDisplayTransferByTable`, 1024 entries) succeeded on both displays.
+  - GUI app bundle launched cleanly on macOS 27.2.1 `arm64` in a 2-second smoke test before the 8-second automation timer.
+- Still unverified by owner observation: full reboot/login LaunchAgent cycle, repeated physical cable hot-plug, real clamshell close/open transitions, and long-duration sleep/wake cycles on Apple Silicon.
+
 ## 0.5.0 — 2026-11-08
 
 - Release build, complete bundle packaging and strict ad-hoc signature verification passed.

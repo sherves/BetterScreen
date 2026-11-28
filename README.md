@@ -1,96 +1,175 @@
-# MacDisplaySwitch for macOS
+<p align="center">
+  <img src="Resources/BrandIcon.png" width="96" height="96" alt="DisplayFocus Icon">
+</p>
 
-**Automatic external-only display utility · macOS 自动仅外屏工具**
+<h1 align="center">MacDisplaySwitch (DisplayFocus)</h1>
 
-Version **0.5.0** closes the built-in display automatically after login when an external display is available. Driver updates no longer require a manual test or confirmation. Unplugging the external attempts to restore the built-in panel; reconnecting resumes external-only operation. Existing resolution and refresh rate are preserved.
+<p align="center">
+  <strong>Open-lid external-only switching, All-Black True Headless Mode, and permanent passwordless lid-closed no-sleep for macOS.</strong><br>
+  <strong>开盖仅外屏 · 全黑真无头远控 · 永久免密合盖不休眠 — 轻量原生 macOS 菜单栏与终端工具</strong>
+</p>
 
-The project is named **MacDisplaySwitch**. The application, executables and preference domain retain **DisplayFocus** for compatibility.
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-13%2B-000000?logo=apple" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/Apple%20Silicon-arm64%20Native-38BDF8" alt="Apple Silicon Native">
+  <img src="https://img.shields.io/badge/Intel-x86__64-6366F1" alt="Intel x86_64">
+  <img src="https://img.shields.io/badge/Swift-Zero%20Dependencies-F05138?logo=swift&logoColor=white" alt="Pure Swift">
+  <img src="https://img.shields.io/badge/License-MIT-22C55E" alt="MIT License">
+</p>
 
-## Download 0.5.0
+---
 
-[Download the Intel macOS app](https://github.com/sherves/MacDisplaySwitch/raw/refs/heads/main/Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) · [SHA256](Downloads/0.5.0/SHA256SUMS.txt)
+> **English** · **[中文说明](#-中文介绍)** · **[Downloads](#-download--install)** · **[CLI Reference](#-cli-reference)** · **[Architecture & Safety](#-safety--architecture)**
 
-The source is available in this repository through **Code → Download ZIP**, or the build instructions below.
+## Why MacDisplaySwitch?
 
-## What changed in 0.5.0
+Want to keep your MacBook lid **open** for better cooling, keyboard, trackpad, and Touch ID while working exclusively on an external monitor? Or turn your MacBook into an **all-black, privacy-safe remote workstation** for RustDesk / AI agents — without buying a physical HDMI dummy plug, paying for closed-source apps, or re-typing your admin password every single time?
 
-- Automatic mode defaults on and resumes at every application start, including after login. Obsolete confirmation profiles and permanent pause settings are cleared.
-- No OS/driver fingerprint or previous physical confirmation is required for automatic operation.
-- Startup waits 8 seconds; connected display configuration must remain stable for 4 seconds.
-- Temporary failures are retried after a 60-second cooldown instead of permanently turning automation off.
-- The user LaunchAgent uses `RunAtLoad` and `KeepAlive=true`, with a 10-second restart throttle. The menu's former quit action now restarts the app through launchd.
-- A new app/menu icon and refreshed light/dark interface are included. The overview shows the current resolution, refresh rate and automation status.
-- Live display checks and the independent external-loss recovery process continue in the background. The normal automatic path shows no manual confirmation countdown.
+**MacDisplaySwitch** (app name **DisplayFocus**) packs five daily MacBook display & power workflows into a single **~2 MB, zero-dependency, MIT-licensed native Swift** menu bar app + CLI:
 
-## Build and install
+| Feature | What it solves | Highlights |
+| --- | --- | --- |
+| **Auto External-Only (Open-Lid)** | Shut off the built-in display automatically when plugged into an external monitor — keep lid open for thermals, keyboard & Touch ID | Native **Apple Silicon (`arm64`)** & Intel support; preserves native resolution & high refresh rate (e.g. `2560×1440@144Hz`); **~1s auto-recovery on HDMI unplug** including Apple Silicon headless-fallback recovery |
+| **All-Black True Headless Mode** | Keep every physical screen completely dark while RustDesk / remote desktop renders a crisp Retina desktop | Spawns native `CGVirtualDisplay` matching your MacBook's built-in HiDPI resolution (e.g. `1512×982 HiDPI / 3024×1964`), holds wake assertions, disables all physical screens at `.forSession` scope — **reboot 100% cancels headless** |
+| **Global Hotkey + Anti-Misclick Countdown** | Toggle headless mode from any app or remote session without Accessibility permissions | Carbon `RegisterEventHotKey` (default `⌃⌥⌘H`, customizable in Settings) pops an always-on-top countdown confirmation panel (3/5/8/10s): hands-free auto-confirm for remote use, `Esc` / Cancel to abort locally |
+| **Permanent Lid-Closed No-Sleep** | Run closed-lid AI tasks, builds, or remote sessions without macOS resetting `SleepDisabled` after every reboot | Persists `/Library/Application Support/DisplayFocus/power.json`; root `LaunchDaemon` automatically re-applies `pmset -a disablesleep 1` on every boot until you explicitly turn it off |
+| **One-Time Auth, Passwordless Forever** | Stop typing your admin password every time you toggle lid-sleep or HiDPI overrides | Optional locked-down `root` helper (`com.holmes.displayfocus.helper`) over a `root:admin` (`0660`) Unix socket with `getpeereid` verification & strict JSON allowlist (**no arbitrary shell execution**) |
+| **Built-In Display Toolbox** | Everyday screen tweaks without installing 4 separate utilities | Zero-password IOKit Keep-Awake, per-display refresh-rate & resolution/HiDPI switcher, software gamma dimming & warm/cool scenes (Day/Read/Movie/Night), and global macOS text size presets |
 
-Requirements: macOS 13+ build target, Swift Command Line Tools or Xcode, and an awake graphical session for the fixture checks. No external Swift packages are required. The current binary is **Intel x86_64**, ad-hoc signed, and not notarized.
+---
+
+## Real-World Workflows
+
+- **Desk Setup (Open-Lid Clamshell Alternative)**: Plug in your external monitor → after 4 seconds of stability, the built-in panel turns off while keeping your external monitor's exact resolution and 144Hz refresh rate. Unplug the cable → the independent `DisplayFocusRecovery` watchdog restores the built-in screen in ~1 second (even when Apple Silicon WindowServer enters headless fallback and drops the disabled display from `CGSGetDisplayList`).
+- **Remote Control / AI Agent / Overnight Workstation**: Enable **Permanent Lid-Closed No-Sleep** once (survives reboots!), then trigger **All-Black True Headless Mode** via menu bar, `⌃⌥⌘H`, or `headless` in Terminal. Your physical MacBook stays pitch-black and private while RustDesk / remote clients see a sharp native Retina screen. Exit via `⌃⌥⌘H`, `headless off`, or simply rebooting the Mac.
+- **Zero-Friction Daily Toggles**: Authorize the `root` background helper once via Touch ID/password; after that, toggling `nosleep` / `allowsleep` / HiDPI overrides from either the menu bar or Terminal is instant and completely passwordless.
+
+---
+
+## Download & Install
+
+Prebuilt ad-hoc signed app bundles (with SHA-256 checksums) are available in `Downloads/`:
+
+- **Apple Silicon (`arm64`, M-series Macs — Recommended, v0.8.1)**:
+  - [`Downloads/0.8.1/DisplayFocus-0.8.1-macOS-arm64.zip`](Downloads/0.8.1/DisplayFocus-0.8.1-macOS-arm64.zip) ([SHA256](Downloads/0.8.1/SHA256SUMS.txt))
+- **Intel (`x86_64`, v0.5.0)**:
+  - [`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) ([SHA256](Downloads/0.5.0/SHA256SUMS.txt))
+
+1. Unzip and move the **complete** `DisplayFocus.app` bundle (keep `Contents/MacOS/DisplayFocusRecovery` intact) into `/Applications/DisplayFocus.app`.
+2. Open **DisplayFocus**. It appears in the menu bar, maintains its login LaunchAgent, and starts automatic external-only switching when a real extended external display is connected.
+3. *(Optional, one-time)* Click **「开启免密管理员服务（仅授权一次 · 重启保留）」** in the menu bar (or run `displayfocus helper install`) to enable permanent reboot-surviving Lid-Closed No-Sleep and passwordless toggling.
+
+### Build from Source
+
+Requirements: macOS 13+, Swift Command Line Tools or Xcode, and an awake graphical session for fixture checks. **Zero external Swift packages.** Builds target the host architecture (`arm64` or `x86_64`).
 
 ```bash
 git clone https://github.com/sherves/MacDisplaySwitch.git
 cd MacDisplaySwitch
-bash scripts/check.sh
-bash scripts/build.sh
+bash scripts/check.sh   # 31 automated safety, IPC & watchdog process checks
+bash scripts/build.sh   # Produces build/DisplayFocus.app and .build/release/displayfocus
 ```
 
-Outputs are `build/DisplayFocus.app` and `.build/release/displayfocus`. Keep the complete app bundle: `Contents/MacOS/DisplayFocusRecovery` is required. Preserve any older installation before replacing it. Put the full application at `/Applications/DisplayFocus.app` and open it normally.
+If SwiftPM is unavailable, run `bash scripts/build-swiftc.sh`.
 
-**Opening the app enables automatic external-only operation and maintains its login item.** Configure an extended desktop and connect the external first. The app appears in the menu bar. The overview's **立即仅外屏** action requests an immediate switch without an extra confirmation. **临时恢复内屏** restores the panel and pauses automatic closing until the next app start/login.
+---
 
-Automation runs after user login, not during firmware boot, disk unlock or the login screen. The app cannot make a driver recognize an otherwise missing external display.
+## CLI Reference
 
-If SwiftPM is unavailable, use `bash scripts/build-swiftc.sh`. Builds use the host architecture. To regenerate icons:
+The bundled CLI lives at `/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery` (you can symlink it to `~/.local/bin/displayfocus`).
 
 ```bash
-swift scripts/make-icons.swift Resources
-iconutil -c icns Resources/AppIcon.iconset -o Resources/AppIcon.icns
+# Status & read-only diagnostics
+displayfocus status
+displayfocus diagnose
+displayfocus list
+
+# All-Black True Headless Mode (session-only; reboot always restores physical screens)
+displayfocus headless on [1512x982] [--no-hidpi] [--nosleep]
+displayfocus headless off
+displayfocus headless status
+
+# Permanent Lid-Closed No-Sleep & Passwordless Root Helper
+displayfocus helper install          # One-time auth: installs root LaunchDaemon
+displayfocus helper status
+displayfocus helper uninstall
+displayfocus nosleep on              # Persists across shutdown/reboot when helper is installed
+displayfocus nosleep off
+displayfocus nosleep status
+
+# Zero-password Keep-Awake (IOKit assertions)
+displayfocus awake on|off|status
+
+# External-only automation, resolution, refresh rate, HiDPI & software dimming
+displayfocus auto on|off|status
+displayfocus enable-builtin
+displayfocus login on|off|status
+displayfocus res <displayID> 2560x1440@144
+displayfocus hz <displayID> 144
+displayfocus scale <displayID>
+displayfocus hidpi <displayID> on|off|status
+displayfocus scene <displayID> day|read|movie|night
 ```
 
-## CLI
-
-```bash
-.build/release/displayfocus diagnose       # Read-only display state
-.build/release/displayfocus status
-.build/release/displayfocus auto on
-.build/release/displayfocus auto off       # Pause until next app start/login
-.build/release/displayfocus enable-builtin # Pause and restore the panel
-.build/release/displayfocus login on
-.build/release/displayfocus login off
-```
-
-The installed CLI is `/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery`. `auto off` alone does not restore a disabled panel. To stop the utility completely, unregister the login agent first, then restore the panel:
+To completely stop the app and restore the built-in panel:
 
 ```bash
 "/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery" login off
 "/Applications/DisplayFocus.app/Contents/MacOS/DisplayFocusRecovery" enable-builtin
 ```
 
-Opening the app again resumes automation and recreates its login configuration. Legacy `disable-builtin` / `confirm-disable` / `revert-disable` CLI commands remain available for optional manual diagnostics; they are not prerequisites for automatic operation.
+---
 
-Run the CLI without arguments for resolution, refresh-rate, gamma, HiDPI override and text-size commands. HiDPI overrides require administrator authentication and may replace a file at the selected vendor/product path. Software gamma is not hardware brightness.
+## Safety & Architecture
 
-## Validation and scope
+- **Independent Recovery Watchdog**: Before disabling the built-in display, `DisplayTrial` writes a boot-scoped (`kern.bootsessionuuid`), tokenized ticket and completes a ready handshake with a separate `DisplayFocusRecovery` process. Even if the GUI exits or crashes, the watchdog stays alive and restores the built-in display on external disconnect.
+- **Apple Silicon Offline & Headless Recovery**: On Apple Silicon, disabling the built-in display clears `CGDisplayCreateUUIDFromDisplayID` to `nil`, and unplugging the last external monitor pushes WindowServer into headless fallback (omitting the disabled panel from `CGSGetDisplayList`). DisplayFocus matches the exact physical panel via saved `vendor`/`model`/`serial` and safe non-colliding ID wake-up, then strictly verifies exact UUID readback.
+- **Session-Only Headless vs. Persistent No-Sleep**: Headless Mode uses `.forSession` disables + boot-scoped tickets so rebooting **always** brings back physical displays. Only Lid-Closed No-Sleep is persisted in `/Library/Application Support/DisplayFocus/power.json` and re-applied at boot by the locked-down root daemon.
+- **Least-Privilege Helper Security**: The optional root helper binary is installed `root:wheel` (`0755`), serves a `root:admin` (`0660`) Unix socket verified via `getpeereid`, rejects path traversal on HiDPI hex IDs, and **never executes arbitrary shell commands**.
+- **Privacy**: Zero telemetry, zero network calls. All preferences, tickets, and configs stay strictly on your Mac.
 
-Version 0.5.0 passed a release build, strict signature verification, 19 automation checks, and independent recovery-process fixtures. In the running login session, a real LaunchAgent start automatically disabled the panel without manual confirmation; the external remained 2560×1440@144Hz beyond the old confirmation deadline. Terminating the GUI caused launchd to restart it, with the panel still disabled and monitoring alive.
+See [DESIGN.md](DESIGN.md), [TESTING.md](TESTING.md), [CHANGELOG.md](CHANGELOG.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The project has been exercised on one Intel/OpenCore RTX 3060 laptop with macOS 26.7.1. **A full reboot, a fresh driver upgrade, repeated physical hot-plug, sleep/wake, Apple Silicon and native Mac compatibility have not been qualified for 0.5.0.** Readback does not prove physical usability. Private SkyLight APIs and driver behavior can change; a hung driver or WindowServer can prevent recovery. Logical disable does not guarantee backlight power-off.
+---
 
-See [DESIGN.md](DESIGN.md), [TESTING.md](TESTING.md), [CHANGELOG.md](CHANGELOG.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+## Validation & Known Boundaries
 
-## Data and privacy
+- **0.8.0 (Apple Silicon `arm64`)**: Passed 31 automated checks (including live POSIX `AF_UNIX` helper IPC, `getpeereid` admin auth, HiDPI path-traversal rejection, and simulated-reboot boot-enforcement tests), independent watchdog fixtures, zero-warning release build, and strict ad-hoc signature verification on Apple M6 / macOS 27.2.1.
+- **0.6.x–0.7.0 (Apple Silicon `arm64`)**: Live hardware readback verified open-lid disable/confirm/enable/revert preserving `2560×1440@144Hz`, physical HDMI unplug headless-fallback recovery, and `CGVirtualDisplay` runtime verification.
+- **0.5.0 (Intel `x86_64`)**: Validated on Intel/OpenCore RTX 3060 Laptop (macOS 26.7.1) with LaunchAgent auto-switch and `2560×1440@144Hz` preservation.
+- **Boundaries**: Uses private SkyLight (`CGSConfigureDisplayEnabled` / `SLSConfigureDisplayEnabled`) and CoreGraphics (`CGVirtualDisplay`) APIs whose behavior may change in future macOS releases. Please remember to disable **Lid-Closed No-Sleep** before putting your MacBook into a backpack to prevent overheating.
 
-No telemetry or built-in upload. Preferences (`com.holmes.displayfocus`), recovery tickets (`~/Library/Application Support/DisplayFocus/Recovery/`) and the user login agent stay on the Mac. Diagnostics may contain display identities: redact them before sharing. This repository and release source package exclude real profiles, recovery tickets, raw logs, EFI, driver files, local backups and private handoff notes.
+---
 
-## 中文说明
+## 中文介绍
 
-**0.5.0 默认持续自动仅外屏**：登录后运行，外屏连接稳定后自动关闭内屏。更新驱动不再要求点测试或确认；拔掉外屏恢复内屏，接回后自动关闭。启动等待 8 秒，连接稳定等待 4 秒；临时失败后等待 60 秒再自动重试。
+**MacDisplaySwitch（应用名 DisplayFocus）** 是一款专为 macOS（**Apple Silicon `arm64` 原生 + Intel `x86_64`**）打造的轻量开源菜单栏与终端工具——零第三方依赖、体积约 2 MB、无遥测、MIT 开源，一站式解决 MacBook 外接显示器与远程操控的五大高频痛点：
 
-把完整 `DisplayFocus.app` 放到“应用程序”后打开。程序会开启自动模式并维护登录启动项，退出后由系统自动重新运行。“立即仅外屏”直接切换；“临时恢复内屏”只暂停本次自动关闭，下次启动或登录恢复自动。
+### 核心卖点
 
-应用图标与四页界面已更新。当前下载包是 Intel x86_64 版本。恢复目标按内屏 UUID 重新枚举，外屏模式和刷新率保持；逻辑关闭仍不保证背光断电。本次已验证登录项启动后无需人工确认自动关闭、保持外屏 144Hz，以及主程序退出后自动重新运行；真正重启、升级驱动后的实机流程及长期稳定性仍待验收。
+1. **开盖自动仅外屏 · 拔线 1 秒自动恢复内屏**
+   - 插上外接显示器稳定 4 秒后自动停用 MacBook 内建屏，**保持开盖散热、键盘、触控板与 Touch ID 完整可用**，原样保留外屏原生分辨率与高刷新率（如 `2560×1440@144Hz`）。
+   - 专门攻克 Apple Silicon 两大底层坑：停用内屏后 UUID 变 `nil` 的硬件标识匹配，以及拔掉最后一个外屏触发 WindowServer 无头兜底导致内屏从 `CGSGetDisplayList` 消失的秒级唤醒恢复；由独立守护进程 `DisplayFocusRecovery` 监控，即使主界面退出也能在拔线后自动亮回内屏。
+2. **全黑真无头模式 · 远程办公 / RustDesk / AI 挂机神器**
+   - 无需购买 HDMI 显卡欺骗器！一键或快捷键即可创建与 MacBook 内建屏**原生 Retina 分辨率一致**的软件虚拟显示器（如 `1512×982 HiDPI / 3024×1964`），自动保持系统唤醒并关闭全部实体屏幕（内屏 + 外屏），让物理机身全黑防窥、远控画面清晰流畅。
+   - **重启 100% 自动取消**：虚拟屏与物理屏停用均严格限定在当前会话（`.forSession` + `kern.bootsessionuuid`），随时可通过菜单栏、快捷键、`headless off` 或直接重启 Mac 恢复所有物理屏幕，绝不锁死黑屏。
+3. **全局快捷键 + 防误触倒计时弹窗**
+   - 基于系统 Carbon 全局热键（默认 `⌃⌥⌘H`，**无需辅助功能权限**，设置页可自由录制或停用），任意界面或远控中按下即弹出置顶确认窗：默认 5 秒（支持 3/5/8/10 秒）无操作自动生效，按 `Esc` 或点「取消」即可阻止误切。
+4. **真正永久的「合盖不休眠」· 关机重启不失效**
+   - macOS 原生 `pmset -a disablesleep 1` 在关机/重启后会被系统重置。`0.8.0` 通过系统级 `root` 后台服务（`LaunchDaemon`）将配置持久化至 `/Library/Application Support/DisplayFocus/power.json`，**每次开机自动重新生效**，直到你主动关闭（装包携带前请记得关闭，防止闷热）。
+5. **一次授权，后续永久免输密码**
+   - 首次通过 macOS Touch ID / 密码授权安装受限的 `root` 后台服务（`root:wheel 0755`，本地 `root:admin 0660` Unix Socket + `getpeereid` 管理员校验，严格白名单、禁止任意 shell）后，以后无论在菜单栏还是终端切换 **合盖不休眠（`nosleep` / `allowsleep`）** 或 **写入/移除 HiDPI 覆盖文件**，全部零弹窗秒切。
+6. **内置实用显示工具箱**
+   - 免密码防空闲息屏/休眠（IOKit 电源断言）、刷新率与分辨率/HiDPI 快捷切换、Gamma 软件调光与日间/阅读/观影/夜间色温场景、全局系统文字大小快捷调节。
 
-如需完全停用，在终端依次运行上方的 `login off` 与 `enable-builtin`。再次打开应用会恢复自动模式及登录项。
+### 快速安装与使用
+
+- **Apple Silicon（M 系列 Mac，推荐 0.8.1）**：下载 [`DisplayFocus-0.8.1-macOS-arm64.zip`](Downloads/0.8.1/DisplayFocus-0.8.1-macOS-arm64.zip)，解压后把完整 `DisplayFocus.app` 拖入「应用程序」打开。
+- **Intel Mac（x86_64，0.5.0）**：下载 [`DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip)。
+- 打开应用后点击菜单栏 **DisplayFocus** 图标：
+  - 点击 **「开启免密管理员服务（仅授权一次 · 重启保留）」**（或首次直接点击「合盖不休眠」/ 终端运行 `displayfocus helper install`），授权一次后即可永久免密并跨重启保持合盖不休眠。
+  - 按 `⌃⌥⌘H` 或点击 **「开启全黑无头」** 即可进入/退出全黑真无头远控模式。
 
 ## License
 
-[MIT](LICENSE). Developed with AI assistance and owner-operated testing. This is an independent project, not an official component of Apple, NVIDIA, NullMoth or a commercial display utility. No proprietary app code or graphics-driver binaries are distributed.
+[MIT](LICENSE). Developed with AI assistance and owner-operated testing. This is an independent project, not an official component of Apple, NVIDIA, NullMoth, RustDesk, or any commercial display utility.

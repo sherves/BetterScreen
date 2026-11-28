@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import ColorSync
+import IOKit
 import Darwin
 
 /// Snapshot and verification use actual WindowServer state, never the saved UI flag.
@@ -17,7 +18,13 @@ public struct DisplayRecord: Codable, Equatable {
     public let width: Int, height: Int, pixelWidth: Int, pixelHeight: Int
     public let hz: Double
     public var synthetic: Bool? = nil // older tickets/profiles omit this field
+    public var vendor: UInt32? = nil
+    public var model: UInt32? = nil
+    public var serial: UInt32? = nil
+    public var hasUUID: Bool? = nil
 
+    /// DisplayFocus 自己创建的 CGVirtualDisplay 虚拟屏（不能被自动仅外屏误判为物理外接屏）
+    public var isVirtual: Bool { VirtualDisplay.isManaged(vendor: vendor, model: model) }
     public var usable: Bool { synthetic != true && online && active && !asleep && width > 1 && height > 1 && pixelWidth > 1 && pixelHeight > 1 }
     public func sameMode(as other: DisplayRecord) -> Bool {
         width == other.width && height == other.height && pixelWidth == other.pixelWidth &&
@@ -32,50 +39,140 @@ public enum SafetyError: Error, CustomStringConvertible {
 
 public enum DisplaySafety {
     typealias ListFn = @convention(c) (UInt32, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>?) -> CGError
-    private static let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
-    private static let listFn: ListFn? = handle.flatMap { dlsym($0, "CGSGetDisplayList") }.map { unsafeBitCast($0, to: ListFn.self) }
+    private static let listFn: ListFn? = {
+        for path in ["/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+                     "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"] {
+            guard let h = dlopen(path, RTLD_NOW) else { continue }
+            for symbol in ["CGSGetDisplayList", "SLSGetDisplayList"] {
+                if let s = dlsym(h, symbol) { return unsafeBitCast(s, to: ListFn.self) }
+            }
+        }
+        return nil
+    }()
+
+    public static var isLidClosed: Bool {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != 0 else { return false }
+        defer { IOObjectRelease(service) }
+        guard let prop = IORegistryEntryCreateCFProperty(service, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
+            return false
+        }
+        if let flag = prop as? Bool { return flag }
+        if let num = prop as? NSNumber { return num.boolValue }
+        return false
+    }
 
     public static func allIDs() -> [UInt32] {
         var ids = [UInt32](repeating: 0, count: 64), count: UInt32 = 0
         if let fn = listFn, fn(64, &ids, &count) == .success { return Array(ids.prefix(Int(count))) }
         return DisplayManager.onlineDisplayIDs()
     }
+    static func uuidString(_ id: UInt32) -> String? {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        let text = CFUUIDCreateString(nil, uuid) as String
+        return text == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" ? nil : text
+    }
     public static func identity(_ id: UInt32) -> String {
-        if let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() {
-            let text = CFUUIDCreateString(nil, uuid) as String
-            if text != "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" { return text }
-        }
+        if let text = uuidString(id) { return text }
         return "\(CGDisplayIsBuiltin(id) != 0)-\(ModeMemory.displayKey(id))"
+    }
+    /// On Apple Silicon, disabling the built-in display makes CGDisplayCreateUUIDFromDisplayID return nil
+    /// while CGDisplayVendorNumber/ModelNumber/IsBuiltin remain intact on the offline display ID.
+    static func matchesExpectedPanel(_ candidate: DisplayRecord, expectedIdentity: String, expectedPanel: DisplayRecord?) -> Bool {
+        if candidate.identity == expectedIdentity { return true }
+        guard candidate.hasUUID == false, candidate.synthetic != true,
+              !candidate.online, !candidate.active,
+              let expected = expectedPanel,
+              let ev = expected.vendor, let em = expected.model,
+              let cv = candidate.vendor, let cm = candidate.model,
+              cv == ev, cm == em else { return false }
+        let cs = candidate.serial ?? 0
+        let es = expected.serial ?? 0
+        return cs == 0 || es == 0 || cs == es
     }
     public static func records() -> [DisplayRecord] {
         var result: [DisplayRecord] = []
-        let expectedBuiltin = DisplayTrial.recoveryBuiltinIdentity
+        let expectedPanel = DisplayTrial.recoveryBuiltinRecord ?? HeadlessMode.recoveryBuiltinRecord
+        let expectedBuiltinID = expectedPanel?.identity ?? DisplayTrial.recoveryBuiltinIdentity
         for id in allIDs() {
-            let vendor = CGDisplayVendorNumber(id), model = CGDisplayModelNumber(id)
+            let vendor = CGDisplayVendorNumber(id), model = CGDisplayModelNumber(id), serial = CGDisplaySerialNumber(id)
             // CGS also exposes inactive 1x1 placeholders with all-ones IDs/UUIDs; these are not physical outputs.
             if (vendor == 0 && model == 0) || vendor == UInt32.max || model == UInt32.max { continue }
             let mode = CGDisplayCopyDisplayMode(id)
             let bounds = CGDisplayBounds(id)
-            let stableIdentity = identity(id)
+            let rawBuiltin = CGDisplayIsBuiltin(id) != 0
+            let online = CGDisplayIsOnline(id) != 0
+            let active = CGDisplayIsActive(id) != 0
+            let uuid = uuidString(id)
+            let stableIdentity = uuid ?? "\(rawBuiltin)-\(ModeMemory.displayKey(id))"
             // Headless fallback temporarily labels every output builtin. Do not reclassify the
             // saved external as the panel or accept anonymous virtual 1x1 placeholders.
             if stableIdentity.hasPrefix("true-1970170734-") || stableIdentity.hasPrefix("false-1970170734-") { continue }
+            let isSynthetic = vendor == 1970170734 && model == 1986622068
+            let isBuiltin: Bool
+            if let expectedID = expectedBuiltinID {
+                let offlineAppleSiliconMatch = (uuid == nil) && rawBuiltin && !online && !active && !isSynthetic &&
+                    expectedPanel?.vendor == vendor && expectedPanel?.model == model &&
+                    (serial == 0 || (expectedPanel?.serial ?? 0) == 0 || serial == expectedPanel?.serial)
+                isBuiltin = (stableIdentity == expectedID) || offlineAppleSiliconMatch
+            } else {
+                isBuiltin = rawBuiltin
+            }
             let record = DisplayRecord(identity: stableIdentity, id: id,
-                builtin: expectedBuiltin.map { stableIdentity == $0 } ?? (CGDisplayIsBuiltin(id) != 0), active: CGDisplayIsActive(id) != 0,
-                online: CGDisplayIsOnline(id) != 0, asleep: CGDisplayIsAsleep(id) != 0,
+                builtin: isBuiltin, active: active,
+                online: online, asleep: CGDisplayIsAsleep(id) != 0,
                 main: CGDisplayIsMain(id) != 0, mirror: CGDisplayMirrorsDisplay(id),
                 x: Int32(bounds.origin.x), y: Int32(bounds.origin.y),
                 width: mode?.width ?? 0, height: mode?.height ?? 0,
                 pixelWidth: mode?.pixelWidth ?? 0, pixelHeight: mode?.pixelHeight ?? 0,
-                hz: mode?.refreshRate ?? 0, synthetic: vendor == 1970170734 && model == 1986622068)
+                hz: mode?.refreshRate ?? 0, synthetic: isSynthetic,
+                vendor: vendor, model: model, serial: serial, hasUUID: uuid != nil)
             result.append(record)
         }
         return result
     }
-    static func recoveryPanel(_ records: [DisplayRecord], expectedIdentity: String?) throws -> DisplayRecord {
+    static func displayID(forUUIDString text: String) -> UInt32? {
+        guard let uuid = CFUUIDCreateFromString(nil, text as CFString) else { return nil }
+        let id = CGDisplayGetDisplayIDFromUUID(uuid)
+        return (id != 0 && id != UInt32.max) ? id : nil
+    }
+    /// When the last active external monitor is unplugged while the built-in panel is disabled on Apple Silicon,
+    /// WindowServer enters headless fallback (spawning a synthetic 0x756e6b6e/0x76697274 virtual display) and
+    /// temporarily omits the built-in display ID from CGSGetDisplayList. Calling CGSConfigureDisplayEnabled(id, true)
+    /// directly on the saved physical panel ID exits headless fallback and brings the panel back online.
+    static func headlessRecoveryCandidateIDs(
+        records: [DisplayRecord],
+        expectedIdentity: String?,
+        expectedPanel: DisplayRecord?,
+        savedBuiltinID: UInt32? = nil,
+        uuidLookup: (String) -> UInt32? = DisplaySafety.displayID(forUUIDString:)
+    ) -> [UInt32] {
+        guard !records.contains(where: { $0.builtin }) else { return [] }
+        let occupiedIDs = Set(records.map(\.id))
+        var candidates: [UInt32] = []
+        func appendIfSafe(_ id: UInt32?) {
+            guard let id, id != 0, id != UInt32.max, !occupiedIDs.contains(id), !candidates.contains(id) else { return }
+            candidates.append(id)
+        }
+        if let identity = expectedIdentity { appendIfSafe(uuidLookup(identity)) }
+        appendIfSafe(expectedPanel?.id)
+        if records.allSatisfy({ $0.synthetic == true || $0.isVirtual || !$0.usable }) {
+            appendIfSafe(savedBuiltinID)
+        }
+        return candidates
+    }
+    static func recoveryPanel(_ records: [DisplayRecord], expectedIdentity: String?, expectedPanel: DisplayRecord? = nil) throws -> DisplayRecord {
         let candidates: [DisplayRecord]
-        if let identity = expectedIdentity { candidates = records.filter { $0.identity == identity } }
-        else { candidates = records.filter { $0.builtin } }
+        if let identity = expectedIdentity {
+            let exact = records.filter { $0.identity == identity }
+            if !exact.isEmpty {
+                candidates = exact
+            } else {
+                candidates = records.filter { $0.builtin && matchesExpectedPanel($0, expectedIdentity: identity, expectedPanel: expectedPanel) }
+            }
+        } else {
+            candidates = records.filter { $0.builtin && $0.synthetic != true }
+        }
         guard candidates.count == 1 else { throw SafetyError.refused("内屏身份缺失或不唯一，不使用主屏/第一项作为恢复目标") }
         return candidates[0]
     }
@@ -84,7 +181,7 @@ public enum DisplaySafety {
         guard let builtin = records.first(where: { $0.builtin && $0.usable }) else {
             throw SafetyError.refused("未找到正在工作的内屏，请先恢复内屏后再试")
         }
-        let external = records.filter { !$0.builtin && $0.usable && $0.mirror == 0 }
+        let external = records.filter { !$0.builtin && !$0.isVirtual && $0.usable && $0.mirror == 0 }
         guard let keep = external.first(where: { $0.main }) ?? external.first else {
             throw SafetyError.refused("没有已识别且正在工作的外屏；已接线但未识别也不能关闭内屏")
         }
@@ -111,7 +208,8 @@ public enum DisplaySafety {
     }
     static func validateDisabled(_ before: [DisplayRecord], builtin: String, external: String, now: [DisplayRecord]) throws {
         try validateExternal(before, external: external, now: now)
-        if let panel = now.first(where: { $0.identity == builtin }), panel.active {
+        let expectedPanel = before.first(where: { $0.identity == builtin })
+        if now.contains(where: { matchesExpectedPanel($0, expectedIdentity: builtin, expectedPanel: expectedPanel) && $0.active }) {
             throw SafetyError.refused("驱动未停用内屏：请求已返回，但内屏仍在活动；不会改用镜像")
         }
     }
@@ -163,6 +261,10 @@ public enum DisplayTrial {
         guard let t = try? read() else { return false }
         return t.boot == bootIdentity && ["armed", "monitoring"].contains(t.state)
     }
+    static var hasRecoverableTicket: Bool {
+        guard let t = try? read() else { return false }
+        return t.boot == bootIdentity && ["armed", "monitoring", "recoveryFailed"].contains(t.state)
+    }
     static var guardianAlive: Bool {
         guard let t = try? read(), t.boot == bootIdentity,
               let text = try? String(contentsOf: folder.appendingPathComponent(t.token + ".ready"), encoding: .utf8),
@@ -170,10 +272,12 @@ public enum DisplayTrial {
         return kill(pid, 0) == 0
     }
     public static var lastDetail: String { (try? read())?.detail ?? "" }
+    static var recoveryBuiltinRecord: DisplayRecord? {
+        guard let t = try? read(), t.boot == bootIdentity else { return nil }
+        return t.before.first(where: { $0.builtin && $0.identity == t.builtin })
+    }
     static var recoveryBuiltinIdentity: String? {
-        guard let t = try? read(), t.boot == bootIdentity,
-              t.before.contains(where: { $0.builtin && $0.identity == t.builtin }) else { return nil }
-        return t.builtin
+        recoveryBuiltinRecord?.identity
     }
 
     private static func prepareFolder() throws {
@@ -244,7 +348,12 @@ public enum DisplayTrial {
                 try write(t) // persisted BEFORE touching WindowServer
                 // Establish the external as main without touching its mode or refresh rate, then verify it BEFORE disabling.
                 try DisplayManager.makeMain(freshExternal.id)
+                for _ in 0..<10 {
+                    if CGDisplayIsMain(freshExternal.id) != 0 { break }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
                 try DisplaySafety.validateExternal(before, external: external.identity, now: DisplaySafety.records())
+                DisplayManager.builtinID = freshBuiltin.id
                 try DisplayManager.configureEnabled(freshBuiltin.id, false)
                 for _ in 0..<15 {
                     if CGDisplayIsActive(freshBuiltin.id) == 0 { break }
@@ -314,11 +423,21 @@ public enum DisplayTrial {
         guard sysctlbyname("kern.bootsessionuuid", &value, &size, nil, 0) == 0 else { return UUID().uuidString }
         return String(cString: value)
     }()
+    /// 进入无头模式时安全解除当前「自动仅外屏」的失联监控，避免停用外接屏时误触发恢复内屏
+    static func handoffToHeadless() {
+        try? locked {
+            guard var t = try? read(), t.boot == bootIdentity,
+                  ["armed", "monitoring"].contains(t.state) else { return }
+            t.state = "handedOff"
+            t.detail = "已移交无头模式管理"
+            try write(t)
+        }
+    }
     public static func revert(token: String? = nil) throws {
         try locked {
             guard var t = try? read(), t.boot == bootIdentity, token == nil || t.token == token else { return }
-            guard t.state == "armed" || t.state == "monitoring" || (token == nil && t.state == "confirmed") else { return }
-            let monitoring = t.state == "monitoring"
+            guard t.state == "armed" || t.state == "monitoring" || (token == nil && (t.state == "confirmed" || t.state == "recoveryFailed")) else { return }
+            let monitoring = t.state == "monitoring" || t.state == "recoveryFailed"
             if t.automatic == true && !monitoring {
                 AutomaticDisplayPolicy.pause("自动关闭暂未完成")
             }

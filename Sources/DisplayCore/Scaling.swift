@@ -144,6 +144,18 @@ public enum HiDPIOverride {
     public enum Runner { case appleScript, osascript }
 
     public static func install(_ id: CGDirectDisplayID, name: String, via r: Runner) throws {
+        let data = try plistData(id, name: name)
+        let vp = vendorProduct(id)
+        let vHex = String(vp.vendor, radix: 16)
+        let pHex = String(vp.product, radix: 16)
+        if PrivilegedHelper.isReachable() {
+            do {
+                try PrivilegedHelper.installHiDPI(vendorHex: vHex, productHex: pHex, plistData: data)
+                return
+            } catch let err as PrivilegedHelperError {
+                throw ScaleError.privileged(err.description)
+            }
+        }
         let tmp = try writeTemp(id, name: name)
         let dir = dirPath(id), file = filePath(id)
         let sh = "mkdir -p \(Proc.q(dir)) && cp \(Proc.q(tmp.path)) \(Proc.q(file)) && chown root:wheel \(Proc.q(file)) && chmod 644 \(Proc.q(file))"
@@ -151,6 +163,17 @@ public enum HiDPIOverride {
     }
 
     public static func remove(_ id: CGDirectDisplayID, via r: Runner) throws {
+        let vp = vendorProduct(id)
+        let vHex = String(vp.vendor, radix: 16)
+        let pHex = String(vp.product, radix: 16)
+        if PrivilegedHelper.isReachable() {
+            do {
+                try PrivilegedHelper.removeHiDPI(vendorHex: vHex, productHex: pHex)
+                return
+            } catch let err as PrivilegedHelperError {
+                throw ScaleError.privileged(err.description)
+            }
+        }
         let sh = "rm -f \(Proc.q(filePath(id))); rmdir \(Proc.q(dirPath(id))) 2>/dev/null; exit 0"
         try runPrivileged(sh, via: r)
     }

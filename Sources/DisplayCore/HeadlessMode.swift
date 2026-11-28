@@ -1,0 +1,478 @@
+import Foundation
+import CoreGraphics
+import Darwin
+
+public struct HeadlessTicket: Codable, Equatable {
+    public let token: String
+    public let boot: String
+    public var state: String          // "starting" | "active" | "exiting" | "stopped" | "failed" | "recoveryFailed"
+    public var detail: String
+    public var hostPID: Int32?
+    public var virtualDisplayID: UInt32?
+    public var virtualIdentity: String?
+    public let spec: VirtualDisplaySpec
+    public let disabledPhysicals: [DisplayRecord]
+    public let beforeRecords: [DisplayRecord]
+
+    public init(token: String, boot: String, state: String, detail: String,
+                hostPID: Int32? = nil, virtualDisplayID: UInt32? = nil, virtualIdentity: String? = nil,
+                spec: VirtualDisplaySpec, disabledPhysicals: [DisplayRecord], beforeRecords: [DisplayRecord]) {
+        self.token = token
+        self.boot = boot
+        self.state = state
+        self.detail = detail
+        self.hostPID = hostPID
+        self.virtualDisplayID = virtualDisplayID
+        self.virtualIdentity = virtualIdentity
+        self.spec = spec
+        self.disabledPhysicals = disabledPhysicals
+        self.beforeRecords = beforeRecords
+    }
+}
+
+/// 全黑真无头模式（远程操控模式）：
+/// 1. 后台托管原生分辨率 CGVirtualDisplay 并保持唤醒，供 RustDesk 等远控抓屏；
+/// 2. 以会话级（.forSession）停用所有物理显示器（内建屏 + 外接屏）；
+/// 3. 票据绑定 kern.bootsessionuuid，且虚拟屏与 .forSession 停用均不跨重启，重启 Mac 100% 自动取消无头模式。
+public enum HeadlessMode {
+    public static let changedDistributed = Notification.Name("com.holmes.displayfocus.headlessChanged")
+    private static let nativeSpecKey = "DisplayFocus.nativeBuiltinSpec.v1"
+
+    #if DISPLAYFOCUS_FIXTURES
+    static var recoveryFolderOverride: URL?
+    #endif
+
+    static var folder: URL {
+        #if DISPLAYFOCUS_FIXTURES
+        if let override = recoveryFolderOverride { return override }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/DisplayFocus/Recovery")
+    }
+    static var ticketURL: URL { folder.appendingPathComponent("headless.json") }
+    static var lockURL: URL { folder.appendingPathComponent("headless.lock") }
+    static func readyURL(token: String) -> URL { folder.appendingPathComponent("headless-\(token).ready") }
+
+    private static var helper: URL {
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        if exe.lastPathComponent == "displayfocus" || exe.lastPathComponent == "DisplayFocusRecovery" { return exe }
+        return exe.deletingLastPathComponent().appendingPathComponent("DisplayFocusRecovery")
+    }
+
+    private static func prepareFolder() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+    static func readTicket() throws -> HeadlessTicket {
+        try JSONDecoder().decode(HeadlessTicket.self, from: Data(contentsOf: ticketURL))
+    }
+    static func writeTicket(_ t: HeadlessTicket) throws {
+        try prepareFolder()
+        try JSONEncoder().encode(t).write(to: ticketURL, options: .atomic)
+    }
+    private static func locked<T>(_ body: () throws -> T) throws -> T {
+        try prepareFolder()
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw SafetyError.refused("无法建立无头模式锁") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw SafetyError.refused("无法锁定无头模式状态文件") }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    // MARK: - 状态查询（全部绑定当前 kern.bootsessionuuid，重启自动失效）
+
+    public static var currentBootTicket: HeadlessTicket? {
+        guard let t = try? readTicket(), t.boot == DisplayTrial.bootIdentity else { return nil }
+        return t
+    }
+
+    public static var isActive: Bool {
+        currentBootTicket?.state == "active"
+    }
+
+    public static var isStarting: Bool {
+        currentBootTicket?.state == "starting"
+    }
+
+    public static var hasRecoverableTicket: Bool {
+        guard let t = currentBootTicket else { return false }
+        return ["starting", "active", "exiting", "recoveryFailed"].contains(t.state)
+    }
+
+    public static var recoveryBuiltinRecord: DisplayRecord? {
+        guard let t = currentBootTicket,
+              ["starting", "active", "exiting", "recoveryFailed"].contains(t.state) else { return nil }
+        return t.disabledPhysicals.first(where: \.builtin) ?? t.beforeRecords.first(where: \.builtin)
+    }
+
+    public static var isHostAlive: Bool {
+        guard let t = currentBootTicket else { return false }
+        let pid: Int32? = t.hostPID ?? {
+            guard let text = try? String(contentsOf: readyURL(token: t.token), encoding: .utf8) else { return nil }
+            return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }()
+        guard let pid, pid > 1 else { return false }
+        return kill(pid, 0) == 0
+    }
+
+    public static var statusSummary: String {
+        guard let t = currentBootTicket else { return "未开启" }
+        switch t.state {
+        case "active":
+            if isHostAlive {
+                return "运行中（\(t.spec.label)）"
+            }
+            return "虚拟屏已退出，待恢复"
+        case "starting":
+            return "正在启动无头模式…"
+        case "exiting":
+            return "正在退出无头模式…"
+        case "recoveryFailed":
+            return "恢复未确认：\(t.detail)"
+        default:
+            return "未开启"
+        }
+    }
+
+    /// 清理上一次开机遗留的无头票据，确保重启后 100% 干净回到正常模式
+    public static func cleanupStaleBootTickets() {
+        guard let t = try? readTicket(), t.boot != DisplayTrial.bootIdentity else { return }
+        try? FileManager.default.removeItem(at: ticketURL)
+        try? FileManager.default.removeItem(at: readyURL(token: t.token))
+    }
+
+    // MARK: - 原生内建屏分辨率记录
+
+    public static var savedNativeSpec: VirtualDisplaySpec? {
+        get {
+            guard let data = Store.defaults.data(forKey: nativeSpecKey) else { return nil }
+            return try? JSONDecoder().decode(VirtualDisplaySpec.self, from: data)
+        }
+        set {
+            if let v = newValue, let data = try? JSONEncoder().encode(v) {
+                Store.defaults.set(data, forKey: nativeSpecKey)
+            } else {
+                Store.defaults.removeObject(forKey: nativeSpecKey)
+            }
+        }
+    }
+
+    public static func captureNativeSpecIfAvailable(records: [DisplayRecord]? = nil) {
+        let recs = records ?? DisplaySafety.records()
+        guard let builtin = recs.first(where: { $0.builtin && $0.usable }) else { return }
+        let mm = CGDisplayScreenSize(builtin.id)
+        savedNativeSpec = VirtualDisplaySpec.fromBuiltinRecord(builtin, sizeMM: mm)
+    }
+
+    public static func resolveDefaultSpec(records: [DisplayRecord]? = nil) -> VirtualDisplaySpec {
+        let recs = records ?? DisplaySafety.records()
+        if let builtin = recs.first(where: { $0.builtin && $0.usable }) {
+            let spec = VirtualDisplaySpec.fromBuiltinRecord(builtin, sizeMM: CGDisplayScreenSize(builtin.id))
+            savedNativeSpec = spec
+            return spec
+        }
+        if let saved = DisplayTrial.recoveryBuiltinRecord {
+            return VirtualDisplaySpec.fromBuiltinRecord(saved, sizeMM: nil)
+        }
+        if let stored = savedNativeSpec {
+            return stored
+        }
+        return .defaultFallback
+    }
+
+    // MARK: - 进入全黑真无头模式
+
+    @discardableResult
+    public static func enter(spec customSpec: VirtualDisplaySpec? = nil) throws -> HeadlessTicket {
+        guard VirtualDisplay.isAvailable else { throw VirtualDisplayError.apiUnavailable }
+        guard DisplayManager.privateDisableAvailable else { throw DisplayError.privateAPIUnavailable }
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            throw SafetyError.refused("独立后台程序 DisplayFocusRecovery 缺失，无法启动无头模式")
+        }
+
+        cleanupStaleBootTickets()
+        if let existing = currentBootTicket, existing.state == "active", isHostAlive {
+            return existing
+        }
+
+        let before = DisplaySafety.records()
+        captureNativeSpecIfAvailable(records: before)
+        let targetSpec = customSpec ?? resolveDefaultSpec(records: before)
+
+        // 收集所有需要停用（以及退出时需要恢复）的物理显示器：内建屏 + 全部已连接外接屏
+        var physicals = before.filter { !$0.isVirtual && $0.synthetic != true && ($0.builtin || $0.active || $0.online) }
+        if !physicals.contains(where: \.builtin), let trialBuiltin = DisplayTrial.recoveryBuiltinRecord {
+            physicals.insert(trialBuiltin, at: 0)
+        }
+        guard !physicals.isEmpty else {
+            throw SafetyError.refused("未检测到可管理的物理显示器")
+        }
+
+        // 若当前处于「自动仅外屏」监控，先平滑移交，防止旧 watchdog 在停用外屏时误触发恢复内屏
+        DisplayTrial.handoffToHeadless()
+
+        let token = UUID().uuidString
+        let initial = HeadlessTicket(
+            token: token,
+            boot: DisplayTrial.bootIdentity,
+            state: "starting",
+            detail: "正在创建虚拟显示器并关闭物理屏幕",
+            spec: targetSpec,
+            disabledPhysicals: physicals,
+            beforeRecords: before
+        )
+        try locked { try writeTicket(initial) }
+
+        let readyFile = readyURL(token: token)
+        try? FileManager.default.removeItem(at: readyFile)
+
+        let proc = Process()
+        proc.executableURL = helper
+        proc.arguments = ["headless-host", token]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+
+        var disabledIDs: [UInt32] = []
+        var launchedPID: Int32?
+
+        do {
+            try proc.run()
+            launchedPID = proc.processIdentifier
+            var ready = false
+            for _ in 0..<160 { // 8 seconds
+                if FileManager.default.fileExists(atPath: readyFile.path) {
+                    ready = true
+                    break
+                }
+                if !proc.isRunning { break }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            guard ready else {
+                throw VirtualDisplayError.creationFailed("无头虚拟屏后台进程未能就绪（可能被系统拒绝）")
+            }
+
+            let ticketWithVD = try locked { try readTicket() }
+            guard ticketWithVD.token == token, let vdID = ticketWithVD.virtualDisplayID, vdID != 0 else {
+                throw VirtualDisplayError.creationFailed("未能读回虚拟显示器 ID")
+            }
+            launchedPID = ticketWithVD.hostPID ?? launchedPID
+
+            // 1. 将虚拟显示器设为主屏（会话级）
+            try DisplayManager.makeMainAny(vdID)
+            for _ in 0..<20 {
+                if CGDisplayIsMain(vdID) != 0 { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            guard CGDisplayIsOnline(vdID) != 0 && CGDisplayIsActive(vdID) != 0 else {
+                throw VirtualDisplayError.notOnline(vdID)
+            }
+
+            // 2. 记录物理内屏 ID 以便退出时精确唤醒
+            if let b = physicals.first(where: \.builtin) {
+                DisplayManager.builtinID = b.id
+            }
+
+            // 3. 会话级（permanent: false）停用全部物理显示器（内建 + 外接），实现全黑真无头
+            //    重启 Mac 时 .forSession 配置自动失效，屏幕必然恢复
+            for phys in physicals where phys.id != vdID {
+                if CGDisplayIsActive(phys.id) == 0 && CGDisplayIsOnline(phys.id) == 0 {
+                    continue
+                }
+                try DisplayManager.configureEnabled(phys.id, false, permanent: false)
+                disabledIDs.append(phys.id)
+            }
+
+            // 4. 等待所有物理显示器变为非活动，并确认虚拟屏依然在线为主屏
+            for _ in 0..<20 {
+                let anyPhysActive = disabledIDs.contains { CGDisplayIsActive($0) != 0 }
+                if !anyPhysActive { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            guard CGDisplayIsOnline(vdID) != 0 && CGDisplayIsActive(vdID) != 0 else {
+                throw SafetyError.refused("停用物理屏幕后虚拟显示器异常离线，已回滚")
+            }
+
+            let actualMode = DisplayManager.currentMode(vdID)?.label ?? targetSpec.label
+            let finalTicket = try locked { () -> HeadlessTicket in
+                var t = try readTicket()
+                t.state = "active"
+                t.detail = "全黑无头模式运行中（虚拟屏 \(actualMode)）；执行 headless off 或重启即可恢复"
+                try writeTicket(t)
+                return t
+            }
+            DisplayManager.builtinState = .disabled
+            postChanged()
+            return finalTicket
+        } catch {
+            // 回滚：先恢复已经停用的物理屏，再终止虚拟屏后台进程
+            for pid in disabledIDs.reversed() {
+                try? DisplayManager.configureEnabled(pid, true, permanent: false)
+            }
+            if let host = launchedPID, host > 1 {
+                _ = kill(host, SIGTERM)
+            }
+            try? locked {
+                if var t = try? readTicket(), t.token == token {
+                    t.state = "failed"
+                    t.detail = "开启无头模式失败：\(error)"
+                    try writeTicket(t)
+                }
+            }
+            try? FileManager.default.removeItem(at: readyFile)
+            postChanged()
+            throw error
+        }
+    }
+
+    // MARK: - 退出无头模式（无需重启即可立即恢复所有物理屏幕）
+
+    public static func exit() throws {
+        let ticket = currentBootTicket
+        let virtualID = ticket?.virtualDisplayID
+        let hostPID: Int32? = ticket.flatMap { t in
+            if let p = t.hostPID, p > 1 { return p }
+            if let text = try? String(contentsOf: readyURL(token: t.token), encoding: .utf8),
+               let p = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), p > 1 { return p }
+            return nil
+        }
+
+        // 第一步：在虚拟屏仍然存活时，先恢复全部物理显示器，避免出现零显示器空窗
+        var restoreError: Error?
+        let hasBuiltinTarget = (ticket?.disabledPhysicals.contains(where: \.builtin) ?? true) ||
+            DisplayManager.builtinState != .enabled
+        if hasBuiltinTarget {
+            do {
+                try DisplayManager.enableBuiltin()
+            } catch {
+                restoreError = error
+            }
+        }
+
+        // 恢复曾被停用的外接物理显示器（若线缆仍在连接）
+        if let externals = ticket?.disabledPhysicals.filter({ !$0.builtin }) {
+            let currentRecords = DisplaySafety.records()
+            let builtinIDs = Set(currentRecords.filter(\.builtin).map(\.id))
+            for ext in externals {
+                let candidateID = DisplaySafety.displayID(forUUIDString: ext.identity) ?? ext.id
+                guard candidateID != 0, candidateID != UInt32.max,
+                      candidateID != virtualID, !builtinIDs.contains(candidateID) else { continue }
+                try? DisplayManager.configureEnabled(candidateID, true, permanent: false)
+            }
+            if !externals.isEmpty {
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+        }
+
+        // 若内屏恢复失败且当前也没有其他可用物理外屏，则拒绝销毁虚拟屏，防止失联
+        let afterRestore = DisplaySafety.records()
+        let anyPhysicalUsable = afterRestore.contains { !$0.isVirtual && $0.synthetic != true && $0.usable }
+        if let err = restoreError, !anyPhysicalUsable && !DisplaySafety.isLidClosed {
+            try? locked {
+                if var t = try? readTicket(), t.boot == DisplayTrial.bootIdentity {
+                    t.state = "recoveryFailed"
+                    t.detail = "退出无头模式时未能确认物理屏幕恢复：\(err)"
+                    try writeTicket(t)
+                }
+            }
+            postChanged()
+            throw err
+        }
+
+        // 第二步：物理屏幕确认回来后，安全关闭虚拟屏后台进程
+        if let t = ticket {
+            try? locked {
+                if var cur = try? readTicket(), cur.token == t.token {
+                    cur.state = "exiting"
+                    cur.detail = "正在关闭虚拟显示器"
+                    try writeTicket(cur)
+                }
+            }
+            if let pid = hostPID, pid > 1, kill(pid, 0) == 0 {
+                _ = kill(pid, SIGTERM)
+                for _ in 0..<30 {
+                    if kill(pid, 0) != 0 { break }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                if kill(pid, 0) == 0 {
+                    _ = kill(pid, SIGKILL)
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
+            try? FileManager.default.removeItem(at: readyURL(token: t.token))
+            try? locked {
+                if var cur = try? readTicket(), cur.token == t.token {
+                    cur.state = "stopped"
+                    cur.detail = "已退出无头模式，物理屏幕已恢复"
+                    try writeTicket(cur)
+                }
+            }
+        }
+        postChanged()
+    }
+
+    // MARK: - 独立虚拟屏宿主进程（DisplayFocusRecovery headless-host <token>）
+
+    private static var hostStopRequested: sig_atomic_t = 0
+
+    public static func runHost(token: String) throws {
+        // 脱离终端会话并忽略 SIGHUP，确保关闭终端或断开 SSH 后虚拟屏持续存活
+        _ = setsid()
+        signal(SIGHUP, SIG_IGN)
+        hostStopRequested = 0
+        signal(SIGTERM) { _ in HeadlessMode.hostStopRequested = 1 }
+        signal(SIGINT) { _ in HeadlessMode.hostStopRequested = 1 }
+
+        let initial = try locked { () -> HeadlessTicket in
+            let t = try readTicket()
+            guard t.boot == DisplayTrial.bootIdentity, t.token == token,
+                  ["starting", "active"].contains(t.state) else {
+                throw SafetyError.refused("无头模式票据不匹配或已失效")
+            }
+            return t
+        }
+
+        // 无头模式期间自动持系统防空闲息屏/休眠断言，避免 RustDesk 画面休眠断流
+        let awakeToken = KeepAwakeManager.acquire(reason: "DisplayFocus Headless Mode")
+        defer { awakeToken.release() }
+
+        let virtualDisplay = try VirtualDisplay(spec: initial.spec)
+        let vdID = virtualDisplay.displayID
+        let vdIdentity = DisplaySafety.identity(vdID)
+        let pid = getpid()
+
+        try locked {
+            var t = try readTicket()
+            guard t.boot == DisplayTrial.bootIdentity, t.token == token else {
+                throw SafetyError.refused("无头模式票据在启动期间已变更")
+            }
+            t.hostPID = pid
+            t.virtualDisplayID = vdID
+            t.virtualIdentity = vdIdentity
+            try writeTicket(t)
+        }
+
+        let readyFile = readyURL(token: token)
+        try Data(String(pid).utf8).write(to: readyFile, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: readyFile) }
+
+        withExtendedLifetime(virtualDisplay) {
+            while hostStopRequested == 0 {
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.3))
+                if hostStopRequested != 0 { break }
+                guard let t = try? locked({ try readTicket() }),
+                      t.boot == DisplayTrial.bootIdentity,
+                      t.token == token,
+                      ["starting", "active"].contains(t.state) else {
+                    break
+                }
+            }
+        }
+    }
+
+    public static func postChanged() {
+        DistributedNotificationCenter.default().postNotificationName(
+            changedDistributed, object: nil, userInfo: nil, deliverImmediately: true)
+    }
+}

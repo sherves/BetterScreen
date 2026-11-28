@@ -58,6 +58,7 @@ struct MenuView: View {
         .frame(width: 408)
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(Theme.accent)
+        .onAppear { m.refreshPowerState() }
     }
 
     // MARK: - 顶部
@@ -125,11 +126,12 @@ struct MenuView: View {
 
     @ViewBuilder private var overviewTab: some View {
         previewCard
+        remoteHeadlessCard
         Card("内建屏", icon: "laptopcomputer", trailing: m.builtinState.zh) {
             HStack(spacing: 8) {
                 PillButton(title: "立即仅外屏", icon: "moon.zzz", selected: true,
                            enabled: m.canUseExternalOnly && !m.trialPending) { m.useExternalOnly() }
-                PillButton(title: "临时恢复内屏", icon: "sun.max") { m.recoverDisplay() }
+                PillButton(title: m.headlessActive ? "退出无头并恢复" : "临时恢复内屏", icon: "sun.max") { m.recoverDisplay() }
             }
             Text("登录后自动仅外屏，驱动更新无需重新确认。拔掉外屏时恢复内屏，接回后自动关闭。")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -145,6 +147,64 @@ struct MenuView: View {
             }
         }
         brightnessCard(compact: true)
+    }
+
+    private var remoteHeadlessCard: some View {
+        Card("远程与电源", subtitle: m.helperRunning ? "无头模式重启取消 · 合盖不休眠永久保留" : "适配 RustDesk 远控 · 无头模式重启自动取消", icon: "desktopcomputer",
+             trailing: m.headlessActive ? "无头运行中" : nil) {
+            HStack(spacing: 8) {
+                PillButton(
+                    title: m.headlessActive ? "退出无头模式" : "开启全黑无头",
+                    icon: m.headlessActive ? "eye" : "eye.slash",
+                    selected: m.headlessActive,
+                    enabled: m.canToggleHeadless
+                ) { m.toggleHeadless() }
+                PillButton(
+                    title: m.lidSleepDisabled ? "合盖不休眠：开" : "合盖不休眠：关",
+                    icon: m.lidSleepDisabled ? "bolt.circle.fill" : "powersleep",
+                    selected: m.lidSleepDisabled,
+                    enabled: m.busyAction == nil
+                ) { m.setLidSleepDisabled(!m.lidSleepDisabled) }
+            }
+            HStack(spacing: 8) {
+                PillButton(
+                    title: m.keepAwakeOn ? "防空闲息屏：开" : "防空闲息屏：关",
+                    icon: m.keepAwakeOn ? "sun.max.fill" : "moon",
+                    selected: m.keepAwakeOn
+                ) { m.setKeepAwake(!m.keepAwakeOn) }
+            }
+            if !m.helperRunning || m.helperNeedsUpdate {
+                WideButton(
+                    title: m.helperNeedsUpdate ? "更新免密管理员后台服务" : "开启免密管理员服务（仅授权一次 · 重启保留）",
+                    icon: "lock.shield"
+                ) { m.installPrivilegedHelper() }
+                    .disabled(m.busyAction != nil)
+            } else {
+                HStack(spacing: 6) {
+                    TagLabel(text: "管理员后台免密", color: .green)
+                    TagLabel(text: m.persistedLidSleepDisabled == true ? "合盖不休眠：永久重启保留" : "合盖不休眠：已持久化关闭",
+                             color: m.persistedLidSleepDisabled == true ? Theme.accent : .secondary)
+                    Spacer()
+                }
+            }
+            Text(m.headlessActive
+                 ? "全黑无头运行中：实体屏已关闭，虚拟屏按原生分辨率输出并保持唤醒；点上方按钮、按快捷键、运行 headless off 或重启 Mac 均可恢复。"
+                 : (m.helperRunning
+                    ? "免密管理员服务已在后台运行：切换「合盖不休眠」无需输入密码，且开启后会永久写入系统配置，关机重启自动恢复生效。"
+                    : "开启无头模式将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏；首次切换「合盖不休眠」或点击上方按钮授权一次后，后续永久免密且重启不失效。"))
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                TagLabel(
+                    text: m.headlessHotKey.map { "快捷键：\($0.displayString)（\(m.headlessHotKeyDelay)s 自动生效）" } ?? "快捷键：未启用",
+                    color: m.headlessHotKey != nil ? Theme.accent : .secondary
+                )
+                Spacer()
+                Button("修改快捷键") { tab = .settings }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Theme.accent)
+            }
+        }
     }
 
     private var trialBanner: some View {
@@ -280,15 +340,25 @@ struct MenuView: View {
 
     private var resolutionListCard: some View {
         let rows = m.visibleScales
-        return Card(m.hasHiDPI ? "HiDPI（清晰）" : "普通分辨率",
-                    subtitle: m.hasHiDPI ? "看起来像（另含原生分辨率）" : "仅列出驱动上报模式，不保证切换生效；以读回结果为准",
-                    icon: "plus.magnifyingglass", trailing: "\(rows.count) 种") {
+        let title = m.hasHiDPI ? (m.showAllScales ? "全部分辨率" : "HiDPI（清晰）") : "普通分辨率"
+        let sub = m.hasHiDPI
+            ? (m.showAllScales ? "包含 HiDPI 与普通分辨率；以读回结果为准" : "看起来像（另含原生分辨率）")
+            : "仅列出系统上报模式，不保证切换生效；以读回结果为准"
+        return Card(title, subtitle: sub, icon: "plus.magnifyingglass", trailing: "\(rows.count) 种") {
             ScrollView(.vertical, showsIndicators: rows.count > 7) {
                 VStack(spacing: 2) {
                     ForEach(rows) { o in resolutionRow(o) }
                 }
             }
             .frame(height: min(CGFloat(rows.count) * 36, 260))
+            if m.hasHiddenNonHiDPI {
+                Button(m.showAllScales ? "仅显示 HiDPI 与原生" : "显示全部普通分辨率（共 \(m.allScales.count) 种）") {
+                    m.showAllScales.toggle()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(Theme.accent)
+            }
         }
     }
 
@@ -323,7 +393,9 @@ struct MenuView: View {
                            enabled: !m.selectedIsBuiltin) { m.installHiDPI() }
                 PillButton(title: "移除", icon: "trash", enabled: m.hidpiInstalled && !m.selectedIsBuiltin) { m.removeHiDPI() }
             }
-            Text("需要管理员密码，重新插拔显示器或注销/重启后生效。NVIDIA 黑苹果驱动可能不识别此设置。")
+            Text(m.helperRunning
+                 ? "免密管理员服务运行中，写入/移除无需再输密码；重新插拔显示器或注销/重启后生效。"
+                 : "需要管理员密码，重新插拔显示器或注销/重启后生效。部分显示器或驱动可能不识别高于原生的 HiDPI 档位。")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -343,6 +415,73 @@ struct MenuView: View {
                 WideButton(title: "恢复自动仅外屏", icon: "display") { m.setAuto(true) }
             }
         }
+        Card("免密管理员后台服务", subtitle: "开机以 root 权限守护「合盖不休眠」，切换设置免输密码", icon: "lock.shield",
+             trailing: m.helperRunning ? (m.helperNeedsUpdate ? "需更新" : "运行中") : "未安装") {
+            VStack(alignment: .leading, spacing: 6) {
+                infoRow("后台服务状态", m.helperStatusText)
+                infoRow("合盖不休眠持久化", m.lidSleepPersistenceText)
+            }
+            HStack(spacing: 8) {
+                if !m.helperRunning || m.helperNeedsUpdate {
+                    PillButton(
+                        title: m.helperNeedsUpdate ? "更新后台服务" : "安装服务（授权一次）",
+                        icon: "checkmark.shield",
+                        selected: true,
+                        enabled: m.busyAction == nil
+                    ) { m.installPrivilegedHelper() }
+                }
+                if m.helperInstalled || m.helperRunning {
+                    PillButton(
+                        title: "卸载后台服务",
+                        icon: "trash",
+                        enabled: m.busyAction == nil
+                    ) { m.uninstallPrivilegedHelper() }
+                }
+            }
+            Text("系统 LaunchDaemon（root）在开机时自动重新应用「合盖不休眠」，避免关机重启后失效；后续在菜单栏或终端切换合盖不休眠与 HiDPI 均免输密码。")
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Card("无头模式快捷键", subtitle: "按下弹出确认窗，倒计时结束未取消将自动开启/退出无头模式", icon: "keyboard",
+             trailing: m.headlessHotKey?.displayString ?? "已停用") {
+            HotKeyRecorderView(
+                shortcut: m.headlessHotKey,
+                onRecord: { m.setHeadlessHotKey($0) },
+                onInvalid: { m.message = $0 }
+            )
+            HStack(spacing: 8) {
+                PillButton(title: "恢复默认 (\(HotKeyShortcut.defaultHeadless.displayString))", icon: "arrow.counterclockwise") {
+                    m.setHeadlessHotKey(.defaultHeadless)
+                }
+                PillButton(title: "停用快捷键", icon: "nosign", enabled: m.headlessHotKey != nil) {
+                    m.setHeadlessHotKey(nil)
+                }
+            }
+            Divider().opacity(0.5)
+            HStack {
+                Text("弹窗自动生效等待").font(.system(size: 12)).foregroundColor(.secondary)
+                Spacer()
+                Text("\(m.headlessHotKeyDelay) 秒").font(.system(size: 12, weight: .semibold)).monospacedDigit()
+            }
+            PillGrid(items: [3, 5, 8, 10], columns: 4) { sec in
+                PillButton(title: "\(sec) 秒", selected: m.headlessHotKeyDelay == sec) {
+                    m.setHeadlessHotKeyDelay(sec)
+                }
+            }
+            Text("基于系统全局热键，无需辅助功能权限；弹窗出现时按 Esc 或点击「取消」即可阻止切换。")
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Card("远程与电源状态", icon: "terminal") {
+            VStack(alignment: .leading, spacing: 6) {
+                infoRow("无头模式", m.headlessSummary)
+                infoRow("合盖不休眠", m.lidSleepDisabled ? "已开启 (SleepDisabled = 1)" : "未开启 (SleepDisabled = 0)")
+                infoRow("持久化守护", m.helperRunning ? "已开启（重启保留 · 免密）" : "未安装后台服务")
+                infoRow("当前供电", m.powerSource.zh)
+                infoRow("防空闲息屏", m.keepAwakeOn ? "已开启（手动）" : (m.headlessActive ? "已开启（无头联动）" : "未开启"))
+                infoRow("虚拟屏接口", VirtualDisplay.isAvailable ? "可用（CGVirtualDisplay）" : "不可用")
+            }
+            Text("终端快捷命令：headless / headless-off / nosleep / allowsleep / displayfocus helper status")
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         Card("最近自动操作", icon: "clock.arrow.circlepath") {
             Text(m.lastAuto.isEmpty ? "暂无" : m.lastAuto)
                 .font(.system(size: 12)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -351,10 +490,11 @@ struct MenuView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(m.displays) { d in
                     HStack(spacing: 6) {
-                        Image(systemName: d.isBuiltin ? "laptopcomputer" : "display").foregroundColor(.secondary).frame(width: 16)
+                        Image(systemName: d.isVirtual ? "rectangle.dashed" : (d.isBuiltin ? "laptopcomputer" : "display")).foregroundColor(.secondary).frame(width: 16)
                         Text(d.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
                         Spacer(minLength: 4)
                         Text("ID \(String(d.id))").font(.system(size: 10)).foregroundColor(.secondary).monospacedDigit()
+                        if d.isVirtual { TagLabel(text: "虚拟屏", color: Theme.aqua) }
                         if d.isMain { TagLabel(text: "主屏", color: Theme.accent) }
                     }
                 }
@@ -363,8 +503,9 @@ struct MenuView: View {
         Card("关于", icon: "info.circle") {
             VStack(alignment: .leading, spacing: 4) {
                 infoRow("版本", m.version)
+                infoRow("架构", m.architectureLabel)
                 infoRow("系统", ProcessInfo.processInfo.operatingSystemVersionString)
-                infoRow("关闭内建屏私有接口", DisplayManager.privateDisableAvailable ? "符号存在（效果待验收）" : "符号不存在")
+                infoRow("关闭内建屏接口", DisplayManager.privateDisableAvailable ? "可用（SkyLight）" : "不可用")
             }
         }
     }

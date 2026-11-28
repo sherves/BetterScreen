@@ -19,6 +19,48 @@ public enum Store {
         get { (defaults.object(forKey: "DisplayFocus.autoMode") as? Bool) ?? true }
         set { defaults.set(newValue, forKey: "DisplayFocus.autoMode") }
     }
+
+    public static var keepAwakeEnabled: Bool {
+        get { (defaults.object(forKey: "DisplayFocus.keepAwake") as? Bool) ?? false }
+        set { defaults.set(newValue, forKey: "DisplayFocus.keepAwake") }
+    }
+
+    private static let hotKeyKey = "DisplayFocus.headlessHotKey.v1"
+    private static let hotKeyDisabledKey = "DisplayFocus.headlessHotKeyDisabled.v1"
+    private static let hotKeyDelayKey = "DisplayFocus.headlessHotKeyDelay.v1"
+
+    /// 全局无头模式快捷键；默认 ⌃⌥⌘H，用户显式停用后返回 nil
+    public static var headlessHotKey: HotKeyShortcut? {
+        get {
+            if defaults.bool(forKey: hotKeyDisabledKey) { return nil }
+            if let data = defaults.data(forKey: hotKeyKey),
+               let sc = try? JSONDecoder().decode(HotKeyShortcut.self, from: data),
+               sc.isValid {
+                return sc
+            }
+            return .defaultHeadless
+        }
+        set {
+            if let sc = newValue, sc.isValid, let data = try? JSONEncoder().encode(sc) {
+                defaults.set(false, forKey: hotKeyDisabledKey)
+                defaults.set(data, forKey: hotKeyKey)
+            } else {
+                defaults.set(true, forKey: hotKeyDisabledKey)
+                defaults.removeObject(forKey: hotKeyKey)
+            }
+        }
+    }
+
+    /// 快捷键确认弹窗倒计时秒数（默认 5 秒，超时自动生效）
+    public static var headlessHotKeyCountdown: Int {
+        get {
+            let v = defaults.integer(forKey: hotKeyDelayKey)
+            return (1...30).contains(v) ? v : 5
+        }
+        set {
+            defaults.set(min(max(newValue, 1), 30), forKey: hotKeyDelayKey)
+        }
+    }
 }
 
 /// 按 厂商/型号/序列号 记住每台外接屏最后选择的模式

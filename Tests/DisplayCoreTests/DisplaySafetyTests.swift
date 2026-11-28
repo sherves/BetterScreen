@@ -166,6 +166,364 @@ final class DisplaySafetyTests {
         expectFalse(fakeExternal.usable)
         expectTrue(DisplayTrial.monitoringShouldRecover(external: "external", now: [fakeExternal]))
     }
+    func testAppleSiliconOfflinePanelRecoversWithoutUUID() throws {
+        let beforePanel = DisplayRecord(identity: "00000000-0000-4000-8000-000000000001", id: 1, builtin: true,
+            active: true, online: true, asleep: false, main: false, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 120,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 1234567890, hasUUID: true)
+        let disabledPanel = DisplayRecord(identity: "true-1552-41052-1234567890", id: 1, builtin: true,
+            active: false, online: false, asleep: false, main: false, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 120,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 1234567890, hasUUID: false)
+        let selected = try DisplaySafety.recoveryPanel([external, disabledPanel],
+            expectedIdentity: beforePanel.identity, expectedPanel: beforePanel)
+        expectEqual(selected.id, UInt32(1))
+        var zeroSerialPanel = disabledPanel; zeroSerialPanel.serial = 0
+        let selectedZero = try DisplaySafety.recoveryPanel([external, zeroSerialPanel],
+            expectedIdentity: beforePanel.identity, expectedPanel: beforePanel)
+        expectEqual(selectedZero.id, UInt32(1))
+        expectNoThrow(try DisplaySafety.validateDisabled([beforePanel, external],
+            builtin: beforePanel.identity, external: external.identity, now: [disabledPanel, external]))
+        // Wrong vendor/model or online status must never match as the offline Apple Silicon panel.
+        var wrongHardware = disabledPanel; wrongHardware.vendor = 0x20a3; wrongHardware.model = 0x107a
+        expectThrows(try DisplaySafety.recoveryPanel([external, wrongHardware],
+            expectedIdentity: beforePanel.identity, expectedPanel: beforePanel))
+        var wrongSerial = disabledPanel; wrongSerial.serial = 9999
+        expectThrows(try DisplaySafety.recoveryPanel([external, wrongSerial],
+            expectedIdentity: beforePanel.identity, expectedPanel: beforePanel))
+        let onlineImpostor = DisplayRecord(identity: "true-1552-41052-1234567890", id: 9, builtin: true,
+            active: true, online: true, asleep: false, main: false, mirror: 0, x: 0, y: 0,
+            width: 2560, height: 1440, pixelWidth: 2560, pixelHeight: 1440, hz: 60,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 1234567890, hasUUID: false)
+        expectThrows(try DisplaySafety.recoveryPanel([external, onlineImpostor],
+            expectedIdentity: beforePanel.identity, expectedPanel: beforePanel))
+    }
+    func testAppleSiliconLegacyTicketWithoutHardwareFieldsStillRequiresUUID() {
+        let legacyBefore = panel(1, identity: "00000000-0000-4000-8000-000000000001")
+        let offlineNoUUID = DisplayRecord(identity: "true-1552-41052-0", id: 1, builtin: true,
+            active: false, online: false, asleep: false, main: false, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 120,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 0, hasUUID: false)
+        expectThrows(try DisplaySafety.recoveryPanel([external, offlineNoUUID],
+            expectedIdentity: legacyBefore.identity, expectedPanel: legacyBefore))
+    }
+    func testAppleSiliconHeadlessFallbackRecoversOmittedBuiltinSafely() {
+        let beforePanel = DisplayRecord(identity: "00000000-0000-4000-8000-000000000001", id: 1, builtin: true,
+            active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 120,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 1234567890, hasUUID: true)
+        let headlessVirtual = DisplayRecord(identity: "00000000-0000-4000-8000-000000000006", id: 6, builtin: false,
+            active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
+            width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, hz: 60,
+            synthetic: true, vendor: 0x756e6b6e, model: 0x76697274, serial: 0, hasUUID: true)
+        // Exact headless unplug state: WindowServer omits id=1 and exposes only synthetic id=6.
+        let idsFromTicket = DisplaySafety.headlessRecoveryCandidateIDs(
+            records: [headlessVirtual], expectedIdentity: beforePanel.identity, expectedPanel: beforePanel,
+            savedBuiltinID: 1, uuidLookup: { _ in nil })
+        expectEqual(idsFromTicket, [1])
+        // When UUID lookup returns a distinct ID, both non-colliding IDs are candidates, UUID lookup first.
+        let idsWithUUID = DisplaySafety.headlessRecoveryCandidateIDs(
+            records: [headlessVirtual], expectedIdentity: beforePanel.identity, expectedPanel: beforePanel,
+            savedBuiltinID: 1, uuidLookup: { _ in 4 })
+        expectEqual(idsWithUUID, [4, 1])
+        // Must NEVER target an ID currently occupied by an external or synthetic display.
+        let collidingExternal = panel(1, identity: "external", builtin: false, main: true, hz: 144)
+        let blocked = DisplaySafety.headlessRecoveryCandidateIDs(
+            records: [collidingExternal], expectedIdentity: beforePanel.identity, expectedPanel: beforePanel,
+            savedBuiltinID: 1, uuidLookup: { _ in 1 })
+        expectEqual(blocked, [])
+        // Must NOT trigger when a built-in record is already present in CGSGetDisplayList.
+        let present = DisplaySafety.headlessRecoveryCandidateIDs(
+            records: [beforePanel], expectedIdentity: beforePanel.identity, expectedPanel: beforePanel,
+            savedBuiltinID: 1, uuidLookup: { _ in 1 })
+        expectEqual(present, [])
+        // Saved builtinID fallback works without a ticket ONLY in true headless state (no usable displays).
+        let savedHeadless = DisplaySafety.headlessRecoveryCandidateIDs(
+            records: [headlessVirtual], expectedIdentity: nil, expectedPanel: nil,
+            savedBuiltinID: 1, uuidLookup: { _ in nil })
+        expectEqual(savedHeadless, [1])
+        let savedNotHeadless = DisplaySafety.headlessRecoveryCandidateIDs(
+            records: [external], expectedIdentity: nil, expectedPanel: nil,
+            savedBuiltinID: 1, uuidLookup: { _ in nil })
+        expectEqual(savedNotHeadless, [])
+    }
+    func testRecoverableTicketIncludesRecoveryFailed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusRecoverableChecks-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        DisplayTrial.recoveryFolderOverride = root
+        defer { DisplayTrial.recoveryFolderOverride = nil; try? FileManager.default.removeItem(at: root) }
+        var ticket = DisplayTrial.Ticket(token: "t", boot: DisplayTrial.bootIdentity,
+            before: [panel(), external], builtin: "builtin", external: "external", deadline: 100,
+            changed: true, state: "recoveryFailed", detail: "fixture", automatic: true)
+        let file = root.appendingPathComponent("trial.json")
+        try JSONEncoder().encode(ticket).write(to: file, options: .atomic)
+        expectTrue(DisplayTrial.hasRecoverableTicket)
+        expectFalse(DisplayTrial.hasManagedTicket)
+        ticket.state = "restored"
+        try JSONEncoder().encode(ticket).write(to: file, options: .atomic)
+        expectFalse(DisplayTrial.hasRecoverableTicket)
+    }
+    func testPowerManagerParsesSleepDisabledAndPowerSource() {
+        let onOutput = """
+        System-wide power settings:
+         SleepDisabled\t\t1
+        Currently in use:
+         sleep                0
+        """
+        let offOutput = """
+        System-wide power settings:
+         SleepDisabled\t\t0
+        """
+        expectEqual(PowerManager.parseSleepDisabled(from: onOutput), true)
+        expectEqual(PowerManager.parseSleepDisabled(from: offOutput), false)
+        expectEqual(PowerManager.parseSleepDisabled(from: "Currently in use:\n sleep 1"), nil)
+        expectEqual(PowerManager.parsePowerSource(from: "Now drawing from 'AC Power'\n -InternalBattery-0 100%"), .ac)
+        expectEqual(PowerManager.parsePowerSource(from: "Now drawing from 'Battery Power'\n -InternalBattery-0 84%"), .battery)
+        expectEqual(PowerManager.parsePowerSource(from: "Unknown"), .unknown)
+    }
+    func testVirtualDisplaySpecPreservesNativeResolutionAndParsesCustom() {
+        let builtin = DisplayRecord(identity: "00000000-0000-4000-8000-000000000001", id: 1, builtin: true,
+            active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 120,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 1234567890, hasUUID: true)
+        let spec = VirtualDisplaySpec.fromBuiltinRecord(builtin, sizeMM: CGSize(width: 301.2, height: 195.6))
+        expectEqual(spec.logicalWidth, 1512)
+        expectEqual(spec.logicalHeight, 982)
+        expectEqual(spec.pixelWidth, 3024)
+        expectEqual(spec.pixelHeight, 1964)
+        expectTrue(spec.hiDPI)
+        expectEqual(spec.candidateLogicalModes().first?.width, 1512)
+        expectEqual(spec.candidateLogicalModes().first?.height, 982)
+        let custom = VirtualDisplaySpec.parseCustom("1920x1080@60", hiDPI: true)
+        expectEqual(custom?.logicalWidth, 1920)
+        expectEqual(custom?.logicalHeight, 1080)
+        expectEqual(custom?.pixelWidth, 3840)
+        expectEqual(custom?.pixelHeight, 2160)
+        expectTrue(VirtualDisplaySpec.parseCustom("bad-input") == nil)
+    }
+    func testManagedVirtualDisplayNeverTriggersExternalOnlyAutomation() {
+        let managedVirtual = DisplayRecord(identity: "VIRTUAL-UUID", id: 8, builtin: false,
+            active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 60,
+            synthetic: false, vendor: VirtualDisplay.vendorID, model: VirtualDisplay.productID,
+            serial: VirtualDisplay.serialNumber, hasUUID: true)
+        expectTrue(managedVirtual.isVirtual)
+        expectThrows(try DisplaySafety.targets([panel(), managedVirtual]))
+        expectFalse(AutomaticDisplayPolicy.allows([panel(), managedVirtual]))
+        // Saved builtinID recovery still works when only our managed virtual display is present.
+        let ids = DisplaySafety.headlessRecoveryCandidateIDs(
+            records: [managedVirtual], expectedIdentity: nil, expectedPanel: nil,
+            savedBuiltinID: 1, uuidLookup: { _ in nil })
+        expectEqual(ids, [1])
+    }
+    func testHeadlessTicketExpiresOnRebootAndSupportsBuiltinRecovery() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DisplayFocusHeadlessChecks-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        HeadlessMode.recoveryFolderOverride = root
+        defer { HeadlessMode.recoveryFolderOverride = nil; try? FileManager.default.removeItem(at: root) }
+        let beforePanel = DisplayRecord(identity: "00000000-0000-4000-8000-000000000001", id: 1, builtin: true,
+            active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
+            width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964, hz: 120,
+            synthetic: false, vendor: 0x610, model: 0xa05c, serial: 1234567890, hasUUID: true)
+        let activeTicket = HeadlessTicket(token: "tok1", boot: DisplayTrial.bootIdentity, state: "active",
+            detail: "fixture", hostPID: nil, virtualDisplayID: 8, virtualIdentity: "VIRTUAL-UUID",
+            spec: .defaultFallback, disabledPhysicals: [beforePanel], beforeRecords: [beforePanel])
+        try HeadlessMode.writeTicket(activeTicket)
+        expectTrue(HeadlessMode.isActive)
+        expectTrue(HeadlessMode.hasRecoverableTicket)
+        expectEqual(HeadlessMode.recoveryBuiltinRecord?.identity, beforePanel.identity)
+        // After a reboot (different boot UUID), headless mode must automatically be inactive and cleaned up.
+        let staleRebootTicket = HeadlessTicket(token: "tok-old", boot: "PREVIOUS-BOOT-UUID", state: "active",
+            detail: "fixture", hostPID: 99999, virtualDisplayID: 8, virtualIdentity: "VIRTUAL-UUID",
+            spec: .defaultFallback, disabledPhysicals: [beforePanel], beforeRecords: [beforePanel])
+        try HeadlessMode.writeTicket(staleRebootTicket)
+        expectFalse(HeadlessMode.isActive)
+        expectFalse(HeadlessMode.hasRecoverableTicket)
+        expectTrue(HeadlessMode.recoveryBuiltinRecord == nil)
+        HeadlessMode.cleanupStaleBootTickets()
+        expectFalse(FileManager.default.fileExists(atPath: HeadlessMode.ticketURL.path))
+    }
+    func testHotKeyValidationFormattingAndStorePersistence() {
+        let suite = "DisplayFocus-HotKeyChecks-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        Store.defaultsOverride = defaults
+        defer { Store.defaultsOverride = nil; defaults.removePersistentDomain(forName: suite) }
+        expectEqual(Store.headlessHotKey, .defaultHeadless)
+        expectEqual(HotKeyShortcut.defaultHeadless.displayString, "⌃⌥⌘H")
+        expectTrue(HotKeyShortcut.defaultHeadless.isValid)
+        // Plain letter without Cmd/Opt/Ctrl must be rejected; F-key without modifier is allowed.
+        expectFalse(HotKeyShortcut(keyCode: 0, modifiers: 0).isValid)
+        expectFalse(HotKeyShortcut(keyCode: 0, modifiers: 512).isValid) // Shift+A only
+        expectTrue(HotKeyShortcut(keyCode: 111, modifiers: 0).isValid) // F12
+        let custom = HotKeyShortcut(keyCode: 0, modifiers: HotKeyShortcut.defaultHeadless.modifiers)
+        Store.headlessHotKey = custom
+        expectEqual(Store.headlessHotKey, custom)
+        Store.headlessHotKey = nil
+        expectTrue(Store.headlessHotKey == nil)
+        expectEqual(Store.headlessHotKeyCountdown, 5)
+        Store.headlessHotKeyCountdown = 8
+        expectEqual(Store.headlessHotKeyCountdown, 8)
+        Store.headlessHotKeyCountdown = 99
+        expectEqual(Store.headlessHotKeyCountdown, 30)
+    }
+    func testPrivilegedHelperHexValidationAndDaemonPlist() throws {
+        expectTrue(PrivilegedHelper.isValidHexID("20a3"))
+        expectTrue(PrivilegedHelper.isValidHexID("107a"))
+        expectTrue(PrivilegedHelper.isValidHexID("610"))
+        expectFalse(PrivilegedHelper.isValidHexID(""))
+        expectFalse(PrivilegedHelper.isValidHexID("20A3")) // must be lowercase
+        expectFalse(PrivilegedHelper.isValidHexID("../etc"))
+        expectFalse(PrivilegedHelper.isValidHexID("123456789"))
+        expectFalse(PrivilegedHelper.isValidHexID("10/20"))
+
+        let plistData = try PrivilegedHelper.launchDaemonPlistData()
+        let obj = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
+        expectEqual(obj?["Label"] as? String, PrivilegedHelper.label)
+        expectEqual(obj?["RunAtLoad"] as? Bool, true)
+        expectEqual(obj?["KeepAlive"] as? Bool, true)
+        let args = obj?["ProgramArguments"] as? [String]
+        expectEqual(args, [PrivilegedHelper.binaryPath, "privileged-daemon"])
+
+        // Regression check: install script must apply pmset immediately as root and never invoke kickstart -k
+        // (which kills the freshly bootstrapped daemon and triggers a 5-second ThrottleInterval stall).
+        let installOn = PrivilegedHelper.buildInstallShell(
+            srcBin: "/tmp/bin", tmpPlistPath: "/tmp/a.plist", tmpConfigPath: "/tmp/p.json",
+            overwriteConfig: true, initialLidSleepDisabled: true)
+        expectTrue(installOn.contains("/usr/bin/pmset -a disablesleep 1"))
+        expectTrue(installOn.contains("/bin/launchctl bootstrap system"))
+        expectFalse(installOn.contains("kickstart -k"))
+
+        let installOnly = PrivilegedHelper.buildInstallShell(
+            srcBin: "/tmp/bin", tmpPlistPath: "/tmp/a.plist", tmpConfigPath: "/tmp/p.json",
+            overwriteConfig: false, initialLidSleepDisabled: nil)
+        expectFalse(installOnly.contains("/usr/bin/pmset -a disablesleep"))
+        expectFalse(installOnly.contains("kickstart -k"))
+    }
+    func testPrivilegedHelperUnixSocketRoundtripAndHiDPI() throws {
+        let root = URL(fileURLWithPath: "/tmp/df-helper-test-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let sockPath = root.appendingPathComponent("helper.sock").path
+        let cfgPath = root.appendingPathComponent("power.json").path
+        let hidpiRoot = root.appendingPathComponent("Overrides").path
+
+        var mockSleepDisabled = false
+        let stateLock = NSLock()
+        PrivilegedHelper.socketPathOverride = sockPath
+        PrivilegedHelper.configPathOverride = cfgPath
+        PrivilegedHelper.hidpiBaseDirOverride = hidpiRoot
+        PrivilegedHelper.pmsetQueryOverride = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            return mockSleepDisabled
+        }
+        PrivilegedHelper.pmsetApplyOverride = { val in
+            stateLock.lock(); mockSleepDisabled = val; stateLock.unlock()
+            return .success(val)
+        }
+        defer {
+            PrivilegedHelper.requestDaemonStop()
+            PrivilegedHelper.socketPathOverride = nil
+            PrivilegedHelper.configPathOverride = nil
+            PrivilegedHelper.hidpiBaseDirOverride = nil
+            PrivilegedHelper.pmsetApplyOverride = nil
+            PrivilegedHelper.pmsetQueryOverride = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let readySem = DispatchSemaphore(value: 0)
+        let doneSem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? PrivilegedHelper.runDaemon(enforceBootConfig: false, onReady: { readySem.signal() })
+            doneSem.signal()
+        }
+        expectEqual(readySem.wait(timeout: .now() + 3), .success)
+
+        // 1. Ping over real AF_UNIX socket
+        let pingResp = PrivilegedHelper.ping(timeoutSeconds: 2)
+        expectTrue(pingResp?.ok == true)
+        expectEqual(pingResp?.version, PrivilegedHelper.protocolVersion)
+        expectEqual(pingResp?.actualLidSleepDisabled, false)
+
+        // 2. Enable lidSleepDisabled -> persists to power.json and updates mock pmset
+        try PrivilegedHelper.setLidSleepDisabled(true)
+        expectEqual(PrivilegedHelper.readPersistedConfig()?.lidSleepDisabled, true)
+        expectEqual(PrivilegedHelper.ping()?.actualLidSleepDisabled, true)
+
+        // 3. Simulate macOS reboot resetting SleepDisabled to 0 while power.json remains true
+        stateLock.lock(); mockSleepDisabled = false; stateLock.unlock()
+        let synced = try PrivilegedHelper.syncLidSleep()
+        expectTrue(synced)
+        stateLock.lock(); let afterSync = mockSleepDisabled; stateLock.unlock()
+        expectTrue(afterSync)
+
+        // 4. Disable lidSleepDisabled -> persists false and resets mock pmset
+        try PrivilegedHelper.setLidSleepDisabled(false)
+        expectEqual(PrivilegedHelper.readPersistedConfig()?.lidSleepDisabled, false)
+        stateLock.lock(); let afterOff = mockSleepDisabled; stateLock.unlock()
+        expectFalse(afterOff)
+
+        // 5. HiDPI install/remove via socket + path traversal rejection
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: ["DisplayProductName": "Test27G5"], format: .xml, options: 0)
+        try PrivilegedHelper.installHiDPI(vendorHex: "20a3", productHex: "107a", plistData: plist)
+        let expectedFile = "\(hidpiRoot)/DisplayVendorID-20a3/DisplayProductID-107a"
+        expectTrue(FileManager.default.fileExists(atPath: expectedFile))
+        try PrivilegedHelper.removeHiDPI(vendorHex: "20a3", productHex: "107a")
+        expectFalse(FileManager.default.fileExists(atPath: expectedFile))
+        expectThrows(try PrivilegedHelper.installHiDPI(vendorHex: "../bad", productHex: "107a", plistData: plist))
+
+        PrivilegedHelper.requestDaemonStop()
+        expectEqual(doneSem.wait(timeout: .now() + 3), .success)
+    }
+    func testPrivilegedHelperBootEnforcementReappliesPersistedNoSleep() throws {
+        let root = URL(fileURLWithPath: "/tmp/df-helper-boot-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let sockPath = root.appendingPathComponent("helper.sock").path
+        let cfgPath = root.appendingPathComponent("power.json").path
+
+        var mockSleepDisabled = false // freshly booted macOS resets SleepDisabled to 0
+        let stateLock = NSLock()
+        PrivilegedHelper.socketPathOverride = sockPath
+        PrivilegedHelper.configPathOverride = cfgPath
+        PrivilegedHelper.pmsetQueryOverride = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            return mockSleepDisabled
+        }
+        PrivilegedHelper.pmsetApplyOverride = { val in
+            stateLock.lock(); mockSleepDisabled = val; stateLock.unlock()
+            return .success(val)
+        }
+        defer {
+            PrivilegedHelper.requestDaemonStop()
+            PrivilegedHelper.socketPathOverride = nil
+            PrivilegedHelper.configPathOverride = nil
+            PrivilegedHelper.pmsetApplyOverride = nil
+            PrivilegedHelper.pmsetQueryOverride = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        // Seed persistent config = true BEFORE daemon boots
+        try PrivilegedHelper.writePersistedConfig(PersistentPowerConfig(lidSleepDisabled: true, updatedAt: 1))
+
+        let readySem = DispatchSemaphore(value: 0)
+        let doneSem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? PrivilegedHelper.runDaemon(enforceBootConfig: true, onReady: { readySem.signal() })
+            doneSem.signal()
+        }
+        expectEqual(readySem.wait(timeout: .now() + 3), .success)
+
+        // Wait up to 2s for boot enforcement async task to re-apply SleepDisabled = 1
+        var restored = false
+        for _ in 0..<40 {
+            stateLock.lock(); restored = mockSleepDisabled; stateLock.unlock()
+            if restored { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        expectTrue(restored)
+
+        PrivilegedHelper.requestDaemonStop()
+        expectEqual(doneSem.wait(timeout: .now() + 3), .success)
+    }
 }
 
 func expectThrows<T>(_ body: @autoclosure () throws -> T) {
@@ -208,13 +566,25 @@ struct RunSafetyChecks {
         checks.testConfirmedMonitorRecoversLossButDoesNotRevertUserModeChanges()
         checks.testLateConfirmationRemembersOnlyRecentSuccessfullyRestoredManualTests()
         try checks.testRecoveryUsesPanelUUIDWhenExternalIsMislabelledBuiltin()
+        try checks.testAppleSiliconOfflinePanelRecoversWithoutUUID()
+        checks.testAppleSiliconLegacyTicketWithoutHardwareFieldsStillRequiresUUID()
+        checks.testAppleSiliconHeadlessFallbackRecoversOmittedBuiltinSafely()
+        try checks.testRecoverableTicketIncludesRecoveryFailed()
+        checks.testPowerManagerParsesSleepDisabledAndPowerSource()
+        checks.testVirtualDisplaySpecPreservesNativeResolutionAndParsesCustom()
+        checks.testManagedVirtualDisplayNeverTriggersExternalOnlyAutomation()
+        try checks.testHeadlessTicketExpiresOnRebootAndSupportsBuiltinRecovery()
+        checks.testHotKeyValidationFormattingAndStorePersistence()
+        try checks.testPrivilegedHelperHexValidationAndDaemonPlist()
+        try checks.testPrivilegedHelperUnixSocketRoundtripAndHiDPI()
+        try checks.testPrivilegedHelperBootEnforcementReappliesPersistedNoSleep()
         let live = DisplaySafety.records()
         expectTrue(UUID(uuidString: DisplayTrial.bootIdentity) != nil)
         expectFalse(live.contains { $0.identity == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" })
         expectTrue(live.allSatisfy { CGDisplayVendorNumber($0.id) != UInt32.max && CGDisplayModelNumber($0.id) != UInt32.max })
         try checkIndependentWatchdog()
         try checkConfirmedMonitor()
-        print("PASS: 19 display automation checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
+        print("PASS: 31 display automation, headless, power, hotkey & privileged-helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
     }
 }
 
