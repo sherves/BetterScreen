@@ -202,7 +202,7 @@ private struct ScreenRow: View {
 private struct WatchingBadge: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: MacTokens.Space.xs) {
-            configuration.icon.font(.system(size: 6)).foregroundStyle(MacTokens.Color.positive)
+            configuration.icon.font(.system(size: 8)).foregroundStyle(MacTokens.Color.positive)
             configuration.title.font(.callout).foregroundStyle(.secondary)
         }
     }

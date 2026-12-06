@@ -34,8 +34,9 @@ struct WelcomeView: View {
                 }
                 if !granted {
                     Text(resetHint ?? "若系统设置中 BetterScreen 开关已是打开状态仍显示未授权，因版本更新后旧签名记录失效：请点下方「重置旧记录」（或在列表中选中 BetterScreen 点「−」移除），再点「授权…」重新勾选。")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
+                        .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

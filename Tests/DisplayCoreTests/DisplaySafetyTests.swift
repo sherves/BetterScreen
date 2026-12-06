@@ -1541,6 +1541,118 @@ final class DisplaySafetyTests {
         Store.lastUpdateCheckAt = .nan
         expectTrue(Store.lastUpdateCheckAt == nil)
     }
+
+    func testStoreThemePresetsAndHeadlessFailsafeFlags() {
+        let suite = "BetterScreen-ThemeAndFailsafe-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        Store.defaultsOverride = defaults
+        defer { Store.defaultsOverride = nil; defaults.removePersistentDomain(forName: suite) }
+
+        expectEqual(Store.dayThemePreset, .warmCream)
+        expectEqual(Store.nightThemePreset, .midnightBlue)
+        for p in DayThemePreset.allCases {
+            Store.dayThemePreset = p
+            expectEqual(Store.dayThemePreset, p)
+        }
+        for p in NightThemePreset.allCases {
+            Store.nightThemePreset = p
+            expectEqual(Store.nightThemePreset, p)
+        }
+
+        expectTrue(Store.headlessAutoExitOnLowBattery)
+        expectTrue(Store.headlessAutoExitOnWake)
+        expectTrue(Store.headlessAutoExitOnLidOpen)
+        expectEqual(Store.headlessLowBatteryThreshold, 10)
+
+        Store.headlessLowBatteryThreshold = 2
+        expectEqual(Store.headlessLowBatteryThreshold, 5)
+        Store.headlessLowBatteryThreshold = 90
+        expectEqual(Store.headlessLowBatteryThreshold, 30)
+        Store.headlessLowBatteryThreshold = 15
+        expectEqual(Store.headlessLowBatteryThreshold, 15)
+
+        Store.headlessAutoExitOnLowBattery = false
+        Store.headlessAutoExitOnWake = false
+        Store.headlessAutoExitOnLidOpen = false
+        expectFalse(Store.headlessAutoExitOnLowBattery)
+        expectFalse(Store.headlessAutoExitOnWake)
+        expectFalse(Store.headlessAutoExitOnLidOpen)
+    }
+
+    func testHeadlessOfflineFailsafeEvaluation() {
+        let lowBattery = BatteryStatus(hasBattery: true, percent: 9, isCharging: false, isPluggedIn: false)
+        expectEqual(
+            HeadlessMode.evaluateFailsafe(
+                battery: lowBattery, autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+                systemWoke: false, autoExitOnWake: true,
+                wasLidClosed: false, isLidClosed: false, autoExitOnLidOpen: true
+            ),
+            .lowBattery(percent: 9)
+        )
+
+        // Do not trigger when plugged in, charging, desktop Mac, above threshold, or disabled
+        expectTrue(HeadlessMode.evaluateFailsafe(
+            battery: BatteryStatus(hasBattery: true, percent: 9, isCharging: false, isPluggedIn: true),
+            autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+            systemWoke: false, autoExitOnWake: true, wasLidClosed: false, isLidClosed: false, autoExitOnLidOpen: true
+        ) == nil)
+        expectTrue(HeadlessMode.evaluateFailsafe(
+            battery: BatteryStatus(hasBattery: true, percent: 9, isCharging: true, isPluggedIn: false),
+            autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+            systemWoke: false, autoExitOnWake: true, wasLidClosed: false, isLidClosed: false, autoExitOnLidOpen: true
+        ) == nil)
+        expectTrue(HeadlessMode.evaluateFailsafe(
+            battery: BatteryStatus(hasBattery: false, percent: 5, isCharging: false, isPluggedIn: false),
+            autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+            systemWoke: false, autoExitOnWake: true, wasLidClosed: false, isLidClosed: false, autoExitOnLidOpen: true
+        ) == nil)
+        expectTrue(HeadlessMode.evaluateFailsafe(
+            battery: BatteryStatus(hasBattery: true, percent: 11, isCharging: false, isPluggedIn: false),
+            autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+            systemWoke: false, autoExitOnWake: true, wasLidClosed: false, isLidClosed: false, autoExitOnLidOpen: true
+        ) == nil)
+        expectTrue(HeadlessMode.evaluateFailsafe(
+            battery: lowBattery, autoExitOnLowBattery: false, lowBatteryThreshold: 10,
+            systemWoke: false, autoExitOnWake: true, wasLidClosed: false, isLidClosed: false, autoExitOnLidOpen: true
+        ) == nil)
+
+        // System wake recovery
+        expectEqual(
+            HeadlessMode.evaluateFailsafe(
+                battery: nil, autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+                systemWoke: true, autoExitOnWake: true,
+                wasLidClosed: true, isLidClosed: true, autoExitOnLidOpen: true
+            ),
+            .systemWake
+        )
+        expectTrue(HeadlessMode.evaluateFailsafe(
+            battery: nil, autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+            systemWoke: true, autoExitOnWake: false,
+            wasLidClosed: false, isLidClosed: false, autoExitOnLidOpen: true
+        ) == nil)
+
+        // Physical lid-open rescue only on true -> false edge
+        expectEqual(
+            HeadlessMode.evaluateFailsafe(
+                battery: nil, autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+                systemWoke: false, autoExitOnWake: true,
+                wasLidClosed: true, isLidClosed: false, autoExitOnLidOpen: true
+            ),
+            .lidOpened
+        )
+        for (was, now) in [(false, false), (false, true), (true, true)] {
+            expectTrue(HeadlessMode.evaluateFailsafe(
+                battery: nil, autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+                systemWoke: false, autoExitOnWake: true,
+                wasLidClosed: was, isLidClosed: now, autoExitOnLidOpen: true
+            ) == nil)
+        }
+        expectTrue(HeadlessMode.evaluateFailsafe(
+            battery: nil, autoExitOnLowBattery: true, lowBatteryThreshold: 10,
+            systemWoke: false, autoExitOnWake: true,
+            wasLidClosed: true, isLidClosed: false, autoExitOnLidOpen: false
+        ) == nil)
+    }
 }
 
 func expectThrows<T>(_ body: @autoclosure () throws -> T) {
@@ -1610,13 +1722,15 @@ struct RunSafetyChecks {
         try checks.testUpdateManagerChecksumParsingAndStreamingSHA256()
         try checks.testUpdateManagerMachOArchAndSwapScriptSafety()
         checks.testStoreAutoCheckUpdatesAndWakeThrottle()
+        checks.testStoreThemePresetsAndHeadlessFailsafeFlags()
+        checks.testHeadlessOfflineFailsafeEvaluation()
         let live = DisplaySafety.records()
         expectTrue(UUID(uuidString: DisplayTrial.bootIdentity) != nil)
         expectFalse(live.contains { $0.identity == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" })
         expectTrue(live.allSatisfy { CGDisplayVendorNumber($0.id) != UInt32.max && CGDisplayModelNumber($0.id) != UInt32.max })
         try checkIndependentWatchdog()
         try checkConfirmedMonitor()
-        print("PASS: 45 display automation, headless, power, hotkey, migration, updater & hardened helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
+        print("PASS: 47 display automation, headless, power, hotkey, migration, updater & hardened helper checks + independent deadline and persistent monitor processes (no display configuration or real preferences changed)")
     }
 }
 

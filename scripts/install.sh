@@ -2,7 +2,7 @@
 # BetterScreen 零门槛单行终端安装/卸载脚本（零 Gatekeeper 拦截 · 零 Xcode/CLT/Python/Homebrew 依赖）
 # 安装/更新：curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash
 # 卸载：    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --uninstall
-# 指定版本：curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.11.0 bash
+# 指定版本：curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.12.0 bash
 set -euo pipefail
 umask 022
 
@@ -57,14 +57,14 @@ Usage / 用法:
     curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash
 
   Install specific version (安装指定版本):
-    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.11.0 bash
-    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --version 0.11.0
+    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.12.0 bash
+    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --version 0.12.0
 
   Uninstall (完整卸载):
     curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --uninstall
 
 Options / 选项:
-  --version <ver>   Pin release version (e.g. 0.11.0 or v0.11.0)
+  --version <ver>   Pin release version (e.g. 0.12.0 or v0.12.0)
   --uninstall       Stop app, remove LaunchAgent, root helper, BetterScreen.app and CLI link
   -h, --help        Show this help message
 EOF

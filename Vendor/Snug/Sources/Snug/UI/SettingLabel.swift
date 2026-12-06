@@ -30,12 +30,12 @@ struct SettingLabel<Help: View>: View {
                 .frame(width: MacTokens.Size.iconTile, height: MacTokens.Size.iconTile)
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: MacTokens.Radius.iconTile, style: .continuous))
             VStack(alignment: .leading, spacing: MacTokens.Space.xxs) {
-                Text(title)
+                Text(title).font(.body.weight(.medium))
                 if let detail, warning {
                     Label(detail, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(MacTokens.Color.warning)
                 } else if let detail {
                     HStack(alignment: .firstTextBaseline, spacing: MacTokens.Space.xs) {
-                        Text(detail).foregroundStyle(.secondary)
+                        Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         help
                     }
                     .font(.callout)

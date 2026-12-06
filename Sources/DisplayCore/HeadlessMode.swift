@@ -1,6 +1,9 @@
 import Foundation
 import CoreGraphics
 import Darwin
+import IOKit
+import IOKit.pwr_mgt
+import notify
 
 public struct HeadlessTicket: Codable, Equatable {
     public let token: String
@@ -678,6 +681,125 @@ public enum HeadlessMode {
         state == "active" || state == "recoveryFailed"
     }
 
+    public enum HeadlessFailsafeReason: Equatable, Sendable {
+        case systemWake
+        case lidOpened
+        case lowBattery(percent: Int)
+
+        public var detailMessage: String {
+            switch self {
+            case .systemWake:
+                return "系统休眠唤醒，已自动退出无头模式并恢复物理屏幕"
+            case .lidOpened:
+                return "检测到开盖，已自动退出无头模式并恢复物理屏幕"
+            case .lowBattery(let percent):
+                return "电池电量低（\(percent)%），已自动退出无头模式并恢复物理屏幕以防耗尽黑屏"
+            }
+        }
+    }
+
+    static func evaluateFailsafe(
+        battery: BatteryStatus?,
+        autoExitOnLowBattery: Bool,
+        lowBatteryThreshold: Int,
+        systemWoke: Bool,
+        autoExitOnWake: Bool,
+        wasLidClosed: Bool,
+        isLidClosed: Bool,
+        autoExitOnLidOpen: Bool
+    ) -> HeadlessFailsafeReason? {
+        if autoExitOnWake && systemWoke {
+            return .systemWake
+        }
+        if autoExitOnLidOpen && wasLidClosed && !isLidClosed {
+            return .lidOpened
+        }
+        if autoExitOnLowBattery,
+           let b = battery,
+           b.hasBattery,
+           !b.isPluggedIn,
+           !b.isCharging,
+           let pct = b.percent,
+           pct <= lowBatteryThreshold {
+            return .lowBattery(percent: pct)
+        }
+        return nil
+    }
+
+    private final class HeadlessSystemPowerWatcher {
+        private static let msgCanSystemSleep: UInt32 = 0xE0000270
+        private static let msgSystemWillSleep: UInt32 = 0xE0000280
+        private static let msgSystemHasPoweredOn: UInt32 = 0xE0000300
+
+        private let lock = NSLock()
+        private var pendingWake = false
+        private(set) var rootPort: io_connect_t = 0
+        private var notifyPort: IONotificationPortRef?
+        private var notifierObject: io_object_t = 0
+        private var runLoopSource: CFRunLoopSource?
+
+        init?() {
+            let refCon = Unmanaged.passUnretained(self).toOpaque()
+            let port = IORegisterForSystemPower(refCon, &notifyPort, { refCon, _, messageType, messageArgument in
+                guard let refCon else { return }
+                let watcher = Unmanaged<HeadlessSystemPowerWatcher>.fromOpaque(refCon).takeUnretainedValue()
+                switch messageType {
+                case HeadlessSystemPowerWatcher.msgCanSystemSleep,
+                     HeadlessSystemPowerWatcher.msgSystemWillSleep:
+                    if watcher.rootPort != 0 {
+                        IOAllowPowerChange(watcher.rootPort, Int(bitPattern: messageArgument))
+                    }
+                case HeadlessSystemPowerWatcher.msgSystemHasPoweredOn:
+                    watcher.noteWake()
+                default:
+                    break
+                }
+            }, &notifierObject)
+            guard port != 0, let notifyPort else {
+                if let np = notifyPort { IONotificationPortDestroy(np) }
+                return nil
+            }
+            rootPort = port
+            if let source = IONotificationPortGetRunLoopSource(notifyPort)?.takeUnretainedValue() {
+                runLoopSource = source
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
+            }
+        }
+
+        func noteWake() {
+            lock.lock()
+            pendingWake = true
+            lock.unlock()
+        }
+
+        func consumeWake() -> Bool {
+            lock.lock()
+            let flag = pendingWake
+            pendingWake = false
+            lock.unlock()
+            return flag
+        }
+
+        func stop() {
+            if let source = runLoopSource {
+                CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .defaultMode)
+                runLoopSource = nil
+            }
+            if notifierObject != 0 {
+                IODeregisterForSystemPower(&notifierObject)
+                notifierObject = 0
+            }
+            if let np = notifyPort {
+                IONotificationPortDestroy(np)
+                notifyPort = nil
+            }
+            if rootPort != 0 {
+                IOServiceClose(rootPort)
+                rootPort = 0
+            }
+        }
+    }
+
     public static func runHost(token: String) throws {
         // 脱离终端会话并忽略 SIGHUP，确保关闭终端或断开 SSH 后虚拟屏持续存活
         _ = setsid()
@@ -720,6 +842,22 @@ public enum HeadlessMode {
         try Data(String(pid).utf8).write(to: readyFile, options: .atomic)
         defer { try? FileManager.default.removeItem(at: readyFile) }
 
+        let powerWatcher = HeadlessSystemPowerWatcher()
+        defer { powerWatcher?.stop() }
+
+        var lidNotifyToken: Int32 = NOTIFY_TOKEN_INVALID
+        let lidNotifyOK = notify_register_check("com.apple.system.powermanagement.clamshellstate", &lidNotifyToken) == NOTIFY_STATUS_OK
+        defer { if lidNotifyOK { notify_cancel(lidNotifyToken) } }
+
+        var wasLidClosed = DisplaySafety.isLidClosed
+        var nowLidClosed = wasLidClosed
+        var lastBatteryCheck = ProcessInfo.processInfo.systemUptime - 10
+        var lastLidPoll = ProcessInfo.processInfo.systemUptime
+        var lastWall = Date().timeIntervalSince1970
+        var lastUptime = ProcessInfo.processInfo.systemUptime
+        var pendingFailsafe: HeadlessFailsafeReason? = nil
+        var nextFailsafeRetryAt: TimeInterval = 0
+
         withExtendedLifetime(virtualDisplay) {
             while true {
                 RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.3))
@@ -757,6 +895,87 @@ public enum HeadlessMode {
                     }
                     break
                 }
+
+                // 离线防锁死三层保护（直接守护物理屏幕，在锁屏页/无 WiFi 下照常生效）
+                let nowUptime = ProcessInfo.processInfo.systemUptime
+                let nowWall = Date().timeIntervalSince1970
+                let wallDelta = nowWall - lastWall
+                let upDelta = nowUptime - lastUptime
+                lastWall = nowWall
+                lastUptime = nowUptime
+
+                var woke = powerWatcher?.consumeWake() ?? false
+                if wallDelta > 30 && upDelta >= 0 && upDelta < 5 {
+                    woke = true
+                }
+
+                var lidCheckFlag: Int32 = 0
+                if (lidNotifyOK && notify_check(lidNotifyToken, &lidCheckFlag) == NOTIFY_STATUS_OK && lidCheckFlag != 0)
+                    || (nowUptime - lastLidPoll >= 1.0) {
+                    lastLidPoll = nowUptime
+                    nowLidClosed = DisplaySafety.isLidClosed
+                }
+
+                let checkLowBattery = Store.headlessAutoExitOnLowBattery
+                let battery: BatteryStatus? = (checkLowBattery && nowUptime - lastBatteryCheck >= 10)
+                    ? {
+                        lastBatteryCheck = nowUptime
+                        return PowerManager.batteryStatus
+                    }()
+                    : nil
+
+                if let triggered = evaluateFailsafe(
+                    battery: battery,
+                    autoExitOnLowBattery: checkLowBattery,
+                    lowBatteryThreshold: Store.headlessLowBatteryThreshold,
+                    systemWoke: woke,
+                    autoExitOnWake: Store.headlessAutoExitOnWake,
+                    wasLidClosed: wasLidClosed,
+                    isLidClosed: nowLidClosed,
+                    autoExitOnLidOpen: Store.headlessAutoExitOnLidOpen
+                ) {
+                    if pendingFailsafe == nil {
+                        pendingFailsafe = triggered
+                        nextFailsafeRetryAt = triggered == .systemWake ? (nowUptime + 0.8) : nowUptime
+                    }
+                }
+                wasLidClosed = nowLidClosed
+
+                if let reason = pendingFailsafe, nowUptime >= nextFailsafeRetryAt {
+                    if let cur = try? locked({ try readTicket() }),
+                       cur.boot == DisplayTrial.bootIdentity,
+                       cur.token == token,
+                       Self.shouldAttemptHostRecoveryOnSignal(state: cur.state) {
+                        let outcome = restorePhysicalDisplays(for: cur, virtualID: vdID)
+                        let confirmed = outcome.anyPhysicalUsable || (reason != .lidOpened && DisplaySafety.isLidClosed)
+                        try? locked {
+                            if var latest = try? readTicket(),
+                               latest.boot == DisplayTrial.bootIdentity,
+                               latest.token == token,
+                               Self.shouldAttemptHostRecoveryOnSignal(state: latest.state) {
+                                if confirmed {
+                                    latest.state = "stopped"
+                                    latest.detail = reason.detailMessage
+                                } else {
+                                    latest.state = "recoveryFailed"
+                                    let errMsg = outcome.restoreError.map { "\($0)" } ?? "未检测到可用物理显示器"
+                                    latest.detail = "\(reason.detailMessage)（待确认恢复：\(errMsg)）"
+                                }
+                                latest.updatedAt = Date().timeIntervalSince1970
+                                try writeTicket(latest)
+                            }
+                        }
+                        postChanged()
+                        if confirmed {
+                            try? FileManager.default.removeItem(at: readyFile)
+                            break
+                        }
+                        nextFailsafeRetryAt = ProcessInfo.processInfo.systemUptime + 3.0
+                    } else {
+                        break
+                    }
+                }
+
                 guard let t = try? locked({ try readTicket() }),
                       t.boot == DisplayTrial.bootIdentity,
                       t.token == token,

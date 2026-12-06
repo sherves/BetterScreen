@@ -114,6 +114,9 @@ private final class HotKeyRecorderController: ObservableObject {
 }
 
 struct HotKeyRecorderView: View {
+    @Environment(\.theme) private var theme
+    @State private var isHovered = false
+
     let shortcut: HotKeyShortcut?
     let onRecord: (HotKeyShortcut) -> Void
     let onInvalid: (String) -> Void
@@ -121,6 +124,19 @@ struct HotKeyRecorderView: View {
     @StateObject private var controller = HotKeyRecorderController()
 
     var body: some View {
+        let fillColor: Color = {
+            if controller.isRecording {
+                return isHovered ? theme.accentHover : theme.accent
+            }
+            return isHovered ? theme.subtleHover : theme.subtleFill
+        }()
+        let borderColor: Color = {
+            if controller.isRecording {
+                return theme.accent
+            }
+            return isHovered ? theme.strongStroke : theme.cardStroke
+        }()
+
         Button {
             if controller.isRecording {
                 controller.stopRecording()
@@ -128,47 +144,47 @@ struct HotKeyRecorderView: View {
                 controller.startRecording(onRecord: onRecord, onInvalid: onInvalid)
             }
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Image(systemName: controller.isRecording ? "record.circle" : "keyboard")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(controller.isRecording ? Theme.accentText : Theme.accent)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(controller.isRecording ? theme.accentText : theme.accent)
                 if controller.isRecording {
                     Text("请按下新快捷键…（Esc 取消）")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Theme.accentText)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(theme.accentText)
                 } else if let shortcut {
                     Text(shortcut.displayString)
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(Theme.ink)
+                        .foregroundColor(theme.ink)
                     Spacer()
                     Text("点击修改")
-                        .font(.system(size: 11))
-                        .foregroundColor(Theme.mutedInk)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(theme.mutedInk)
                 } else {
                     Text("未设置快捷键")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(Theme.mutedInk)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(theme.mutedInk)
                     Spacer()
                     Text("点击录制")
-                        .font(.system(size: 11))
-                        .foregroundColor(Theme.accent)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(theme.accent)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(controller.isRecording ? Theme.accent : Theme.subtleFill)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .fill(fillColor)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(controller.isRecording ? Theme.accent : Theme.cardStroke, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: Theme.borderWidth)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
         .onDisappear { controller.stopRecording() }
     }
 }
@@ -181,43 +197,67 @@ private final class ConfirmDialogState: ObservableObject {
     let totalSeconds: Int
     @Published var remaining: Int
     @Published var progress: Double = 1.0
+    @Published var appearance: AppAppearance
+    @Published var dayPreset: DayThemePreset
+    @Published var nightPreset: NightThemePreset
 
-    init(targetEnterHeadless: Bool, totalSeconds: Int) {
+    init(
+        targetEnterHeadless: Bool,
+        totalSeconds: Int,
+        appearance: AppAppearance = Store.appearanceMode,
+        dayPreset: DayThemePreset = Store.dayThemePreset,
+        nightPreset: NightThemePreset = Store.nightThemePreset
+    ) {
         self.targetEnterHeadless = targetEnterHeadless
         self.totalSeconds = max(1, totalSeconds)
         self.remaining = max(1, totalSeconds)
+        self.appearance = appearance
+        self.dayPreset = dayPreset
+        self.nightPreset = nightPreset
     }
 }
 
 private struct HeadlessConfirmContentView: View {
+    @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject var state: ConfirmDialogState
+    @State private var cancelHovered = false
+    @State private var confirmHovered = false
     let onCancel: () -> Void
     let onConfirmNow: () -> Void
 
     var body: some View {
-        let tone = state.targetEnterHeadless ? Theme.accent : Theme.sand
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
+        let theme = ThemePalette.resolved(
+            appearance: state.appearance,
+            dayPreset: state.dayPreset,
+            nightPreset: state.nightPreset,
+            systemColorScheme: systemColorScheme
+        )
+        let tone = state.targetEnterHeadless ? theme.accent : theme.sand
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
                 ZStack {
                     Circle()
-                        .fill(tone.opacity(0.16))
-                        .frame(width: 44, height: 44)
+                        .fill(tone.opacity(theme.isDark ? 0.22 : 0.14))
+                        .frame(width: 48, height: 48)
+                        .overlay(
+                            Circle().strokeBorder(tone.opacity(theme.isDark ? 0.42 : 0.32), lineWidth: Theme.borderWidth)
+                        )
                     Image(systemName: state.targetEnterHeadless ? "eye.slash.fill" : "eye.fill")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(tone)
                 }
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(state.targetEnterHeadless ? "即将开启全黑无头模式" : "即将退出无头模式")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(Theme.ink)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(theme.ink)
                     Text("\(state.remaining) 秒后自动生效，点击取消可阻止")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(Theme.warning)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(theme.warning)
                         .monospacedDigit()
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 Text("\(state.remaining)s")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
                     .foregroundColor(tone)
                     .monospacedDigit()
             }
@@ -225,60 +265,82 @@ private struct HeadlessConfirmContentView: View {
             Text(state.targetEnterHeadless
                  ? "将按内建屏原生分辨率创建虚拟屏并关闭全部实体屏幕（供 RustDesk 远控）。随时可再次按快捷键、运行 betterscreen headless off 或重启 Mac 恢复。"
                  : "将优先恢复所有物理屏幕（内建屏及已连外接屏），确认点亮后关闭虚拟显示器。")
-                .font(.system(size: 12))
-                .foregroundColor(Theme.mutedInk)
+                .font(.system(size: 13))
+                .foregroundColor(theme.mutedInk)
+                .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.subtleFill)
+                    Capsule()
+                        .fill(theme.subtleFill)
+                        .overlay(Capsule().strokeBorder(theme.cardStroke, lineWidth: 1))
                     Capsule()
                         .fill(tone)
                         .frame(width: max(0, geo.size.width * state.progress))
                         .animation(.linear(duration: 0.1), value: state.progress)
                 }
             }
-            .frame(height: 6)
+            .frame(height: 8)
 
-            HStack(spacing: 10) {
+            ActionPair(spacing: 12) {
                 Button(action: onCancel) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
                         Text("取消 (Esc)")
+                            .font(.system(size: 13.5, weight: .semibold))
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.ink)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.subtleFill))
-                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Theme.cardStroke, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-
-                Button(action: onConfirmNow) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark")
-                        Text("立即执行")
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.accentText)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .foregroundColor(theme.ink)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .padding(.horizontal, 12)
                     .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(tone)
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                            .fill(cancelHovered ? theme.subtleHover : theme.subtleFill)
                     )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                            .strokeBorder(cancelHovered ? theme.strongStroke : theme.cardStroke, lineWidth: Theme.borderWidth)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .onHover { cancelHovered = $0 }
+                .keyboardShortcut(.cancelAction)
+            } trailing: {
+                Button(action: onConfirmNow) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                        Text("立即执行")
+                            .font(.system(size: 13.5, weight: .semibold))
+                    }
+                    .foregroundColor(theme.accentText)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .padding(.horizontal, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                            .fill(confirmHovered && state.targetEnterHeadless ? theme.accentHover : tone)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                            .strokeBorder(tone, lineWidth: Theme.borderWidth)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { confirmHovered = $0 }
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .foregroundColor(Theme.ink)
-        .padding(20)
-        .frame(width: 390)
-        .background(Theme.windowBg)
-        .tint(Theme.accent)
+        .foregroundColor(theme.ink)
+        .padding(22)
+        .frame(width: 424)
+        .background(theme.windowBg)
+        .tint(theme.accent)
+        .environment(\.theme, theme)
+        .environment(\.colorScheme, theme.isDark ? .dark : .light)
+        .preferredColorScheme(state.appearance.colorScheme)
     }
 }
 
@@ -299,17 +361,42 @@ final class HeadlessConfirmWindowController {
 
     var isShowing: Bool { panel?.isVisible == true }
 
+    func syncAppearance(_ mode: AppAppearance) {
+        syncTheme(
+            appearance: mode,
+            dayPreset: Store.dayThemePreset,
+            nightPreset: Store.nightThemePreset
+        )
+    }
+
+    func syncTheme(appearance: AppAppearance, dayPreset: DayThemePreset, nightPreset: NightThemePreset) {
+        state?.appearance = appearance
+        state?.dayPreset = dayPreset
+        state?.nightPreset = nightPreset
+        panel?.appearance = appearance.nsAppearance
+    }
+
     func present(targetEnterHeadless: Bool, seconds: Int,
                  onExecute: @escaping () -> Void,
                  onCancel: @escaping () -> Void) {
+        let currentAppearance = Store.appearanceMode
+        let currentDay = Store.dayThemePreset
+        let currentNight = Store.nightThemePreset
         if isShowing {
+            syncTheme(appearance: currentAppearance, dayPreset: currentDay, nightPreset: currentNight)
             panel?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
 
         let safeSeconds = max(1, seconds)
-        let dialogState = ConfirmDialogState(targetEnterHeadless: targetEnterHeadless, totalSeconds: safeSeconds)
+        let dialogState = ConfirmDialogState(
+            targetEnterHeadless: targetEnterHeadless,
+            totalSeconds: safeSeconds,
+            appearance: currentAppearance,
+            dayPreset: currentDay,
+            nightPreset: currentNight
+        )
         self.state = dialogState
         self.onExecute = onExecute
         self.onCancelCallback = onCancel
@@ -323,7 +410,7 @@ final class HeadlessConfirmWindowController {
 
         let hosting = NSHostingController(rootView: root)
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 390, height: 215),
+            contentRect: NSRect(x: 0, y: 0, width: 424, height: 236),
             styleMask: [.titled, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -337,6 +424,7 @@ final class HeadlessConfirmWindowController {
         p.level = .statusBar
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.isReleasedWhenClosed = false
+        p.appearance = currentAppearance.nsAppearance
         p.contentViewController = hosting
         p.setContentSize(hosting.view.fittingSize)
 

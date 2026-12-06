@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.0 — 2026-12-06
+
+- **Low-Vision Friendly Eye-Care UI Redesign & 8-Theme Selector (`Components.swift`, `MenuView.swift`, `HotKeyRecorder.swift`, `Store.swift`, `Model.swift`)**:
+  - Upgraded the entire menu bar UI for effortless readability and visual comfort: eliminated all `< 12pt` labels (`>= 12pt` badges/captions, `13–14pt` body/rows/buttons, `15pt` card titles, `20pt` app header), widened the popover to `448pt`, and equalized button grids, toggle rows, and card edges across all 5 tabs (`MenuView.swift`, `Components.swift`).
+  - Replaced stark white/black surfaces with **8 WCAG-verified Eye-Care palettes** (zero `#FFFFFF`, zero `#000000`), featuring **Warm Cream (米白暖纸)** as the Day default (`#EFEAE0` canvas / `#F7F4EC` cards) and **Midnight Blue (静谧深蓝)** as the Night default (`#323544` canvas / `#3C3F4E` cards).
+  - Added an explicit **Follow System / Eye-Care Day / Eye-Care Night** switcher (`Store.appearanceMode`, synced across `MenuBarExtra` via `WindowVisibilityBridge` and `HeadlessConfirmPanel`), a 1-click Header theme button, and independent 4-Day × 4-Night swatch pickers (`Store.dayThemePreset`, `Store.nightThemePreset`) in Settings.
+- **Headless Mode 3-Layer Offline Anti-Lockout Protection (`HeadlessMode.swift`, `PowerManager.swift`, `DisplaySafetyTests.swift`)**:
+  - Added zero-subprocess IOKit battery monitoring (`PowerManager.batteryStatus`) and `IORegisterForSystemPower` + clamshell state watchers directly inside `BetterScreenRecovery headless-host` so physical screens automatically recover even on the macOS Lock Screen with zero WiFi:
+    1. **Low-Battery Preemptive Exit (`<= 10%` unplugged, default ON)**: exits Headless Mode and restores physical displays before macOS enters critical-battery hibernation.
+    2. **Sleep / Hibernation Wake Recovery (default ON)**: detects `kIOMessageSystemHasPoweredOn` (plus wall-clock sleep-gap fallback) and restores physical displays immediately upon waking.
+    3. **Physical Lid-Open Rescue (default ON)**: closing the lid for 2 seconds and opening it triggers immediate Headless exit and display restoration, bypassing Lock Screen hotkey limits.
+  - Added **「无头模式防锁死保护」** switches in Settings and expanded automated verification to **47 `DisplayCore` checks + 733 `swift test` tests**.
+
 ## 0.11.0 — 2026-12-06
 
 - **Built-In Remote Display & Touch Enhancement Engine (`Vendor/Snug/` v2.15.0, MIT)**:

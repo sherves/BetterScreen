@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Intel-x86__64-6366F1" alt="Intel x86_64">
   <img src="https://img.shields.io/badge/Swift-macOS%20Native-F05138?logo=swift&logoColor=white" alt="Swift macOS Native">
   <img src="https://img.shields.io/badge/Idle%20CPU-0.0%25%20%7C%200%20Wakeups-4A7C59" alt="0.0% Idle CPU">
-  <a href="https://github.com/sherves/BetterScreen/releases/tag/v0.11.0"><img src="https://img.shields.io/badge/Release-v0.11.0-C96442" alt="Latest Release v0.11.0"></a>
+  <a href="https://github.com/sherves/BetterScreen/releases/tag/v0.12.0"><img src="https://img.shields.io/badge/Release-v0.12.0-C96442" alt="Latest Release v0.12.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E" alt="MIT License"></a>
 </p>
 
@@ -34,12 +34,12 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/light-overview.png" width="380" alt="BetterScreen Light Mode — Claude-Inspired Warm Parchment"><br>
-      <sub><strong>Claude-Inspired Warm Parchment — Light Mode</strong></sub>
+      <img src="docs/screenshots/light-overview.png" width="380" alt="BetterScreen Eye-Care Light Mode — Warm Cream"><br>
+      <sub><strong>Eye-Care Warm Cream — Day Mode</strong></sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/dark-overview.png" width="380" alt="BetterScreen Dark Mode — Warm Espresso Charcoal"><br>
-      <sub><strong>Warm Espresso Charcoal — Dark Mode</strong></sub>
+      <img src="docs/screenshots/dark-overview.png" width="380" alt="BetterScreen Eye-Care Night Mode — Midnight Blue"><br>
+      <sub><strong>Eye-Care Midnight Blue — Night Mode</strong></sub>
     </td>
   </tr>
 </table>
@@ -64,14 +64,14 @@ curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/i
 
 ### Option 2 — Native macOS `.pkg` GUI Installer *(1 Wizard · 1 Password)*
 
-- **Download Apple Silicon (`arm64`, v0.11.0)**: [**`BetterScreen-0.11.0-macOS-arm64.pkg`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.11.0-macOS-arm64.pkg) · [Repo Mirror](Downloads/0.11.0/BetterScreen-0.11.0-macOS-arm64.pkg) · [SHA256](Downloads/0.11.0/SHA256SUMS.txt)
+- **Download Apple Silicon (`arm64`, v0.12.0)**: [**`BetterScreen-0.12.0-macOS-arm64.pkg`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.12.0-macOS-arm64.pkg) · [Repo Mirror](Downloads/0.12.0/BetterScreen-0.12.0-macOS-arm64.pkg) · [SHA256](Downloads/0.12.0/SHA256SUMS.txt)
 - One wizard + one admin password installs `/Applications/BetterScreen.app`, configures the passwordless `com.betterscreen.helper` root daemon, links `/usr/local/bin/betterscreen`, and launches automatically.
 - *Honest Gatekeeper note*: Because BetterScreen is free open-source software without a paid Apple Developer ID notarization, macOS may ask once on `.pkg` open — **Right-Click → Open** (or **System Settings → Privacy & Security → Open Anyway**). Want zero prompts? Use **Option 1** above.
 
 ### Option 3 — Portable `.zip` Archive
 
-- **Apple Silicon (`arm64`, M-series Macs — v0.11.0)**: [**`BetterScreen-0.11.0-macOS-arm64.zip`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.11.0-macOS-arm64.zip) · [Repo Mirror](Downloads/0.11.0/BetterScreen-0.11.0-macOS-arm64.zip) · [SHA256](Downloads/0.11.0/SHA256SUMS.txt)
-- **Intel (`x86_64`, legacy v0.5.0 pre-rebrand)**: [`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) · [SHA256](Downloads/0.5.0/SHA256SUMS.txt) *(or [build v0.11.0 natively on Intel](#-build-from-source) in seconds)*
+- **Apple Silicon (`arm64`, M-series Macs — v0.12.0)**: [**`BetterScreen-0.12.0-macOS-arm64.zip`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.12.0-macOS-arm64.zip) · [Repo Mirror](Downloads/0.12.0/BetterScreen-0.12.0-macOS-arm64.zip) · [SHA256](Downloads/0.12.0/SHA256SUMS.txt)
+- **Intel (`x86_64`, legacy v0.5.0 pre-rebrand)**: [`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) · [SHA256](Downloads/0.5.0/SHA256SUMS.txt) *(or [build v0.12.0 natively on Intel](#-build-from-source) in seconds)*
 
 Unzip and drag the **complete** `BetterScreen.app` (keeping `Contents/MacOS/BetterScreenRecovery` intact) into `/Applications`, open it, and optionally click **「开启免密管理员服务」** in the menu bar (or run `betterscreen helper install`) once to enable permanent reboot-surviving no-sleep & passwordless toggles.
 
@@ -213,6 +213,7 @@ Deep-dive docs: [DESIGN.md](DESIGN.md) · [TESTING.md](TESTING.md) · [CHANGELOG
 
 ## ✅ Validation & Known Boundaries
 
+- **v0.12.0 (`arm64`)**: Low-vision accessible UI redesign (`448pt` layout, `>= 12pt` typography, unified button/card alignment) with **8 WCAG-verified Eye-Care Day/Night themes** (zero `#FFFFFF`/`#000000`, defaulting to **Warm Cream** Day and **Midnight Blue `#3C3F4E`** Night), plus **3-layer offline Headless anti-lockout failsafes** (`<= 10%` low-battery auto-exit, `IORegisterForSystemPower` sleep-wake recovery, and physical lid-open rescue). Passed **47 automated `DisplayCore` checks + 733 Swift Testing tests + `SOURCE-SHA256.json` check** + `pkgutil --expand-full` verification.
 - **v0.11.0 (`arm64`)**: Integrated modular **Remote Display & Touch Enhancement** engine (`Vendor/Snug/` v2.15.0, MIT) supporting self-hosted RustDesk, UU Remote, CrossDesk, and AskLink (per-device HiDPI virtual displays, App Library, single-finger scroll & touch gestures, Dock isolation), unified `VirtualDisplay` safety whitelist, **「远控」** menu bar tab, and 17 Codex (`gpt-6.2-astra`) audit hardening fixes. Passed **45 automated `DisplayCore` checks + 733 Swift Testing tests + `SOURCE-SHA256.json` check** + `pkgutil --expand-full` verification.
 - **v0.10.0 (`arm64`)**: Boot/launch GitHub auto-update check + 1-click SHA-256/`codesign` verified self-update (`UpdateManager`, `betterscreen update`), zero-Gatekeeper `scripts/install.sh`, and native `.pkg` wizard (`scripts/build-pkg.sh`). Passed **45 automated checks + 2 live watchdog fixtures + `SOURCE-SHA256.json` integrity check** + zero-warning SwiftPM/`swiftc` builds + `pkgutil --expand-full` `.pkg` verification + full adversarial security audit.
 - **v0.9.1 (`arm64`)**: Claude-inspired warm editorial Light/Dark UI & icon redesign with zero helper re-auth on upgrade (helper protocol remains `0.9.0`).

@@ -46,6 +46,12 @@ final class Model: ObservableObject {
     @Published var isInstallingUpdate = false
     @Published var updateInstallStage = ""
     @Published var remoteEnhanceEnabled: Bool = Store.remoteEnhanceEnabled
+    @Published var appearance: AppAppearance = Store.appearanceMode
+    @Published var dayThemePreset: DayThemePreset = Store.dayThemePreset
+    @Published var nightThemePreset: NightThemePreset = Store.nightThemePreset
+    @Published var headlessAutoExitOnLowBattery: Bool = Store.headlessAutoExitOnLowBattery
+    @Published var headlessAutoExitOnWake: Bool = Store.headlessAutoExitOnWake
+    @Published var headlessAutoExitOnLidOpen: Bool = Store.headlessAutoExitOnLidOpen
     @Published var snugStatus: SnugStatusSnapshot = SnugStatusSnapshot()
     private var recoveryTimer: Timer?
     private var tokens: [NSObjectProtocol] = []
@@ -230,6 +236,10 @@ final class Model: ObservableObject {
         headlessHotKey = Store.headlessHotKey
         headlessHotKeyDelay = Store.headlessHotKeyCountdown
         autoCheckUpdates = Store.autoCheckUpdates
+        let storedAppearance = Store.appearanceMode
+        if appearance != storedAppearance {
+            appearance = storedAppearance
+        }
     }
 
     private func applyPowerState(_ snap: PowerStateSnapshot) {
@@ -299,6 +309,73 @@ final class Model: ObservableObject {
             hidpiInstalled = HiDPIOverride.isInstalled(id)
             light = SoftwareLight.setting(for: id)
         } else { scales = []; allScales = []; hidpiInstalled = false }
+    }
+
+    // MARK: 外观与护眼主题
+    var preferredColorScheme: ColorScheme? {
+        appearance.colorScheme
+    }
+    var nsAppearance: NSAppearance? {
+        appearance.nsAppearance
+    }
+    func setAppearance(_ mode: AppAppearance) {
+        Store.appearanceMode = mode
+        let resolved = Store.appearanceMode
+        if appearance != resolved {
+            appearance = resolved
+        }
+        HeadlessConfirmWindowController.shared.syncTheme(
+            appearance: resolved,
+            dayPreset: dayThemePreset,
+            nightPreset: nightThemePreset
+        )
+        message = "外观已切换为「\(resolved.title)」"
+    }
+    func cycleAppearance() {
+        setAppearance(appearance.next)
+    }
+    func setDayThemePreset(_ preset: DayThemePreset) {
+        Store.dayThemePreset = preset
+        let resolved = Store.dayThemePreset
+        if dayThemePreset != resolved {
+            dayThemePreset = resolved
+        }
+        HeadlessConfirmWindowController.shared.syncTheme(
+            appearance: appearance,
+            dayPreset: resolved,
+            nightPreset: nightThemePreset
+        )
+        message = "日间护眼配色已切换为「\(resolved.title)」"
+    }
+    func setNightThemePreset(_ preset: NightThemePreset) {
+        Store.nightThemePreset = preset
+        let resolved = Store.nightThemePreset
+        if nightThemePreset != resolved {
+            nightThemePreset = resolved
+        }
+        HeadlessConfirmWindowController.shared.syncTheme(
+            appearance: appearance,
+            dayPreset: dayThemePreset,
+            nightPreset: resolved
+        )
+        message = "夜间护眼配色已切换为「\(resolved.title)」"
+    }
+    func setHeadlessAutoExitOnLowBattery(_ on: Bool) {
+        Store.headlessAutoExitOnLowBattery = on
+        headlessAutoExitOnLowBattery = Store.headlessAutoExitOnLowBattery
+        message = on
+            ? "已开启低电量（≤ \(Store.headlessLowBatteryThreshold)%）自动退出无头模式保护"
+            : "已关闭低电量自动退出无头模式保护"
+    }
+    func setHeadlessAutoExitOnWake(_ on: Bool) {
+        Store.headlessAutoExitOnWake = on
+        headlessAutoExitOnWake = Store.headlessAutoExitOnWake
+        message = on ? "已开启休眠/耗尽唤醒后自动恢复物理屏幕" : "已关闭唤醒后自动退出无头模式"
+    }
+    func setHeadlessAutoExitOnLidOpen(_ on: Bool) {
+        Store.headlessAutoExitOnLidOpen = on
+        headlessAutoExitOnLidOpen = Store.headlessAutoExitOnLidOpen
+        message = on ? "已开启合盖再开盖离线急救恢复屏幕" : "已关闭合盖再开盖离线急救"
     }
 
     // MARK: 系统文字大小

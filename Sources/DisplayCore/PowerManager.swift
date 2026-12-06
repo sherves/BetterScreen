@@ -33,6 +33,20 @@ public enum PowerSource: String, Sendable {
     }
 }
 
+public struct BatteryStatus: Equatable, Sendable {
+    public let hasBattery: Bool
+    public let percent: Int?
+    public let isCharging: Bool
+    public let isPluggedIn: Bool
+
+    public init(hasBattery: Bool, percent: Int?, isCharging: Bool, isPluggedIn: Bool) {
+        self.hasBattery = hasBattery
+        self.percent = percent
+        self.isCharging = isCharging
+        self.isPluggedIn = isPluggedIn
+    }
+}
+
 /// 管理系统合盖不休眠（pmset SleepDisabled）与电源状态查询
 public enum PowerManager {
     public static let changedDistributed = Notification.Name("com.betterscreen.powerChanged")
@@ -90,6 +104,31 @@ public enum PowerManager {
         }
         let res = Proc.run("/usr/bin/pmset", ["-g", "ps"])
         return parsePowerSource(from: res.output)
+    }
+
+    /// 零子进程读取 IOKit 电池电量与充电状态（台式 Mac 返回 hasBattery = false）
+    public static var batteryStatus: BatteryStatus {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
+            return BatteryStatus(hasBattery: false, percent: nil, isCharging: false, isPluggedIn: powerSource == .ac)
+        }
+        let pluggedByType = (IOPSGetProvidingPowerSourceType(blob)?.takeRetainedValue() as String?) == kIOPSACPowerValue
+        for item in list {
+            guard let desc = IOPSGetPowerSourceDescription(blob, item)?.takeUnretainedValue() as? [String: Any] else { continue }
+            let type = desc[kIOPSTypeKey as String] as? String
+            guard type == kIOPSInternalBatteryType else { continue }
+            let cur = (desc[kIOPSCurrentCapacityKey as String] as? NSNumber)?.doubleValue
+            let maxCap = (desc[kIOPSMaxCapacityKey as String] as? NSNumber)?.doubleValue
+            let pct: Int? = {
+                guard let cur, let maxCap, maxCap > 0 else { return nil }
+                return min(100, max(0, Int((cur / maxCap * 100.0).rounded())))
+            }()
+            let charging = (desc[kIOPSIsChargingKey as String] as? Bool) ?? false
+            let state = desc[kIOPSPowerSourceStateKey as String] as? String
+            let plugged = pluggedByType || (state == kIOPSACPowerValue)
+            return BatteryStatus(hasBattery: true, percent: pct, isCharging: charging, isPluggedIn: plugged)
+        }
+        return BatteryStatus(hasBattery: false, percent: nil, isCharging: false, isPluggedIn: pluggedByType)
     }
 
     /// 菜单栏启动或系统唤醒后调用：若管理员后台服务在线且持久化为永久开启，则免密确保 SleepDisabled 同步生效
