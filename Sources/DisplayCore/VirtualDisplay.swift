@@ -143,9 +143,17 @@ public final class VirtualDisplay {
     public static let serialNumber: UInt32 = 0x42530001
     public static let displayName = "BetterScreen Virtual Display"
     private static let legacyVendorID: UInt32 = 0xDF01
+    public static let snugVendorID: UInt32 = 0x534E
+    public static let snugPortraitProductID: UInt32 = 0x00F0
+    public static let snugLandscapeProductID: UInt32 = 0x00F1
+
+    public static func isSnugVirtual(vendor: UInt32?, model: UInt32?) -> Bool {
+        vendor == snugVendorID && (model == snugPortraitProductID || model == snugLandscapeProductID)
+    }
 
     public static func isManaged(vendor: UInt32?, model: UInt32?) -> Bool {
-        (vendor == vendorID || vendor == legacyVendorID) && model == productID
+        ((vendor == vendorID || vendor == legacyVendorID) && model == productID) ||
+        isSnugVirtual(vendor: vendor, model: model)
     }
 
     public static var isAvailable: Bool {

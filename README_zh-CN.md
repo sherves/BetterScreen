@@ -12,12 +12,12 @@
 <p align="center"><a href="README.md"><strong>🇬🇧 English</strong></a> &nbsp;|&nbsp; <strong>🇨🇳 简体中文</strong></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64%20原生-38BDF8" alt="Apple Silicon arm64">
   <img src="https://img.shields.io/badge/Intel-x86__64-6366F1" alt="Intel x86_64">
-  <img src="https://img.shields.io/badge/Pure%20Swift-零第三方依赖-F05138?logo=swift&logoColor=white" alt="纯原生 Swift">
+  <img src="https://img.shields.io/badge/Swift-macOS%20原生-F05138?logo=swift&logoColor=white" alt="Swift macOS 原生">
   <img src="https://img.shields.io/badge/空闲功耗-0.0%25%20CPU%20%7C%200%20定时唤醒-4A7C59" alt="0.0% 空闲 CPU">
-  <a href="https://github.com/sherves/BetterScreen/releases/tag/v0.10.0"><img src="https://img.shields.io/badge/最新版本-v0.10.0-C96442" alt="最新版本 v0.10.0"></a>
+  <a href="https://github.com/sherves/BetterScreen/releases/tag/v0.11.0"><img src="https://img.shields.io/badge/最新版本-v0.11.0-C96442" alt="最新版本 v0.11.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/开源协议-MIT-22C55E" alt="MIT 开源协议"></a>
 </p>
 
@@ -50,7 +50,7 @@
 
 ### 方式一：强烈推荐 · 一行命令安装 *（零 Gatekeeper 弹窗拦截 · 零 Xcode / Homebrew / Python 依赖）*
 
-任意全新 macOS 13+ 电脑直接打开「终端」粘贴回车即可——全程只调用苹果系统自带原生工具，严格执行 4 域名 HTTPS 白名单 + root 隔离区 SHA-256 与双重 `codesign` 校验，**只需输一次密码**，自动装好 `/Applications/BetterScreen.app`、启动永久免密 root 后台服务、链接 `/usr/local/bin/betterscreen` 命令行并立即打开菜单栏图标：
+任意全新 macOS 14+ 电脑直接打开「终端」粘贴回车即可——全程只调用苹果系统自带原生工具，严格执行 4 域名 HTTPS 白名单 + root 隔离区 SHA-256 与双重 `codesign` 校验，**只需输一次密码**，自动装好 `/Applications/BetterScreen.app`、启动永久免密 root 后台服务、链接 `/usr/local/bin/betterscreen` 命令行并立即打开菜单栏图标：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash
@@ -64,14 +64,14 @@ curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/i
 
 ### 方式二：一步式原生 `.pkg` 图形安装包 *（一个向导 · 一次密码全部搞定）*
 
-- **Apple Silicon（M 系列芯片，v0.10.0）直链下载**：[**`BetterScreen-0.10.0-macOS-arm64.pkg`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.10.0-macOS-arm64.pkg) · [仓库镜像](Downloads/0.10.0/BetterScreen-0.10.0-macOS-arm64.pkg) · [SHA256](Downloads/0.10.0/SHA256SUMS.txt)
+- **Apple Silicon（M 系列芯片，v0.11.0）直链下载**：[**`BetterScreen-0.11.0-macOS-arm64.pkg`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.11.0-macOS-arm64.pkg) · [仓库镜像](Downloads/0.11.0/BetterScreen-0.11.0-macOS-arm64.pkg) · [SHA256](Downloads/0.11.0/SHA256SUMS.txt)
 - 双击一路下一步、输一次开机密码，自动完成 `/Applications/BetterScreen.app` 安装、`com.betterscreen.helper` 免密后台服务部署、`/usr/local/bin/betterscreen` 链接并自动启动。
 - *坦诚提示*：因为本项目为完全免费的开源软件、未购买苹果付费公证签名，首次双击 `.pkg` 若遇系统拦截，只需**右键 → 打开**（或在「系统设置 → 隐私与安全性」点击「仍要打开」）。想全程零弹窗，直接用上面**方式一**即可。
 
 ### 方式三：便携 `.zip` 压缩包
 
-- **Apple Silicon（M 系列 Mac，v0.10.0）**：[**`BetterScreen-0.10.0-macOS-arm64.zip`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.10.0-macOS-arm64.zip) · [仓库镜像](Downloads/0.10.0/BetterScreen-0.10.0-macOS-arm64.zip) · [SHA256](Downloads/0.10.0/SHA256SUMS.txt)
-- **Intel Mac（`x86_64`，旧版 v0.5.0 历史包）**：[`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) · [SHA256](Downloads/0.5.0/SHA256SUMS.txt) *（也可在 Intel Mac 上几秒内[从源码编译 v0.10.0](#-源码编译与自动化验证)）*
+- **Apple Silicon（M 系列 Mac，v0.11.0）**：[**`BetterScreen-0.11.0-macOS-arm64.zip`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.11.0-macOS-arm64.zip) · [仓库镜像](Downloads/0.11.0/BetterScreen-0.11.0-macOS-arm64.zip) · [SHA256](Downloads/0.11.0/SHA256SUMS.txt)
+- **Intel Mac（`x86_64`，旧版 v0.5.0 历史包）**：[`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) · [SHA256](Downloads/0.5.0/SHA256SUMS.txt) *（也可在 Intel Mac 上几秒内[从源码编译 v0.11.0](#-源码编译与自动化验证)）*
 
 解压后把**完整** `BetterScreen.app`（保留内部的 `Contents/MacOS/BetterScreenRecovery`）拖入「应用程序」打开；如需开启重启保留的永久合盖不休眠与后续免密切换，点击菜单栏 **「开启免密管理员服务（仅授权一次 · 重启保留）」**（或终端运行 `betterscreen helper install`）授权一次即可。
 
@@ -185,17 +185,16 @@ betterscreen light-reset <displayID>
 
 ## 🛠️ 源码编译与自动化验证
 
-环境要求：**macOS 13+**、Swift Command Line Tools 或 Xcode（测试需在亮屏图形会话中运行）。**零外部 Swift 依赖包**，自动按当前本机架构（`arm64` 或 `x86_64`）编译。
+环境要求：**macOS 14+**、Xcode 或 Swift 6 工具链（测试需在亮屏图形会话中运行）。自动按当前本机架构（`arm64` 或 `x86_64`）编译。
 
 ```bash
 git clone https://github.com/sherves/BetterScreen.git
 cd BetterScreen
 bash scripts/check.sh       # 运行 45 项自动化安全/IPC/更新/防覆盖测试 + 2 个独立守护进程实测 + SOURCE-SHA256 校验
-bash scripts/build.sh       # 构建 build/BetterScreen.app 与 .build/release/betterscreen
+swift test                  # 运行 733 项 Swift Testing 单元与远控适配契约测试
+bash scripts/build.sh       # 构建 build/BetterScreen.app 与 Release 版 betterscreen CLI
 bash scripts/build-pkg.sh   # 可选：生成原生 build/BetterScreen-<version>-macOS-<arch>.pkg 安装包
 ```
-
-若本机未配置 SwiftPM，可直接运行 `bash scripts/build-swiftc.sh`。
 
 ---
 
@@ -214,6 +213,7 @@ bash scripts/build-pkg.sh   # 可选：生成原生 build/BetterScreen-<version>
 
 ## ✅ 实测验证与已知边界
 
+- **v0.11.0（Apple Silicon `arm64`）**：模块化集成 **远控显示与触控增强引擎**（基于 MIT 开源项目 Snug v2.15.0），支持 RustDesk（自建）、UU远程、CrossDesk、连连控的手机/平板专属 HiDPI 虚拟屏、App 资源库、单指滑动滚动手势与程序坞隔离；统一 `VirtualDisplay` 安全白名单；新增菜单栏 **「远控」** 标签页（关闭后 0 远控唤醒）并完成 Codex（`gpt-6.2-astra`）17 项深度审计加固。通过 **45 项 `DisplayCore` 测试 + 733 项 `swift test` 测试 + `SOURCE-SHA256.json` 校验 + `pkgutil --expand-full` 拆包验证**。
 - **v0.10.0（Apple Silicon `arm64`）**：新增开机/启动自动检查 GitHub 更新与一键安全自更新（`UpdateManager` + `betterscreen update`）、零 Gatekeeper 拦截一键脚本（`scripts/install.sh`）及原生 `.pkg` 图形安装包（`scripts/build-pkg.sh`）。通过 **45 项自动化测试 + 2 个独立守护进程实测 + `SOURCE-SHA256.json` 完整性校验** + 零警告 SwiftPM/`swiftc` 发布构建 + `pkgutil --expand-full` 拆包验证 + 完整对抗式安全审计。
 - **v0.9.1（`arm64`）**：全面重绘 Claude 风格暖色调浅/深色 UI 与应用图标；后台守护协议保持 `0.9.0`，老版本升级零重新授权。
 - **v0.9.0（`arm64`）**：完整升级品牌为 **BetterScreen**，支持从旧版 `DisplayFocus` 登录项、root 守护、`power.json` 与恢复凭据无感自动迁移。
@@ -225,4 +225,4 @@ bash scripts/build-pkg.sh   # 可选：生成原生 build/BetterScreen-<version>
 
 ## 📄 开源协议
 
-基于 [MIT](LICENSE) 协议开源。由作者结合 AI 辅助开发并完成实机测试。BetterScreen 为独立开源项目，与 Apple、BetterDisplay、Lunar、RustDesk 或任何商业显示工具均无隶属关系。
+基于 [MIT](LICENSE) 协议开源。由作者结合 AI 辅助开发并完成实机测试。内含来自开源项目 [Snug](https://github.com/zephyr4123/snug)（MIT License，`© 2026 AoyamaShou, © 2026 zephyr4123`）及 `PermissionFlow`（MIT License，`© 2026 小弟调调`）的远控显示与权限引导组件。BetterScreen 为独立开源项目，与 Apple、BetterDisplay、Lunar、RustDesk 或任何商业显示工具均无隶属关系。

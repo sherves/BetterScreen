@@ -2,15 +2,23 @@ import SwiftUI
 import AppKit
 import CoreGraphics
 import DisplayCore
+import SnugRuntime
 
 enum MenuTab: String, CaseIterable, Hashable {
-    case overview, picture, resolution, settings
+    case overview, remote, picture, resolution, settings
     var title: String {
-        switch self { case .overview: return "概览"; case .picture: return "画面"; case .resolution: return "分辨率"; case .settings: return "设置" }
+        switch self {
+        case .overview: return "概览"
+        case .remote: return "远控"
+        case .picture: return "画面"
+        case .resolution: return "分辨率"
+        case .settings: return "设置"
+        }
     }
     var icon: String {
         switch self {
         case .overview: return "display"
+        case .remote: return "ipad.and.iphone"
         case .picture: return "slider.horizontal.3"
         case .resolution: return "aspectratio"
         case .settings: return "gearshape"
@@ -37,6 +45,7 @@ struct MenuView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     switch tab {
                     case .overview: overviewTab
+                    case .remote: remoteTab
                     case .picture: pictureTab
                     case .resolution: resolutionTab
                     case .settings: settingsTab
@@ -100,18 +109,18 @@ struct MenuView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(MenuTab.allCases, id: \.self) { t in
                 let sel = t == tab
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) { tab = t }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: t.icon).font(.system(size: 14, weight: .medium))
-                        Text(t.title).font(.system(size: 11, weight: sel ? .semibold : .regular))
+                    HStack(spacing: 4) {
+                        Image(systemName: t.icon).font(.system(size: 13, weight: .medium))
+                        Text(t.title).font(.system(size: 10.5, weight: sel ? .semibold : .regular)).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 9)
                     .foregroundColor(sel ? Theme.accent : Theme.mutedInk)
                     .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(sel ? Theme.accent.opacity(0.14) : Color.clear))
                     .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -222,6 +231,20 @@ struct MenuView: View {
                 )
                 Spacer()
                 Button("修改快捷键") { tab = .settings }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Theme.accent)
+            }
+            Divider()
+            HStack(spacing: 8) {
+                TagLabel(
+                    text: m.snugStatus.running
+                        ? (m.snugStatus.connection == .idle ? "远控增强：待命中" : "远控增强：\(m.snugStatus.remoteName ?? m.snugStatus.connection.label)")
+                        : (m.remoteEnhanceEnabled ? "远控增强：等待独立版退出" : "远控增强：已关闭"),
+                    color: m.snugStatus.connection == .connected ? Theme.sage : (m.snugStatus.running ? Theme.accent : Theme.mutedInk)
+                )
+                Spacer()
+                Button("管理远控屏 →") { withAnimation(.easeInOut(duration: 0.15)) { tab = .remote } }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(Theme.accent)
@@ -351,6 +374,196 @@ struct MenuView: View {
     private func previewDetail(_ c: ModeInfo) -> String {
         let hz = ModeInfo.hzText(c.refreshRate).replacingOccurrences(of: "Hz", with: " Hz")
         return c.isHiDPI ? "HiDPI · 渲染 \(c.pixelWidth)×\(c.pixelHeight) · \(hz)" : "非 HiDPI · \(hz)"
+    }
+
+    // MARK: - 远控
+
+    @ViewBuilder private var remoteTab: some View {
+        remoteEngineCard
+        remoteScreensCard
+        remoteTouchCard
+        remoteLinkCard
+    }
+
+    private var remoteEngineCard: some View {
+        let s = m.snugStatus
+        let statusTag: String = {
+            if !m.remoteEnhanceEnabled { return "已关闭" }
+            if s.standaloneSnugRunning { return "冲突：独立版运行中" }
+            if !s.running { return "未启动" }
+            if let remote = s.remoteName, s.connection != .idle { return "\(s.connection.label) · \(remote)" }
+            return s.connection.label
+        }()
+        return Card(
+            "远控触屏增强",
+            subtitle: "手机/平板远程时自动建立专属屏、铺满窗口并映射触控手势",
+            icon: "ipad.and.iphone",
+            trailing: statusTag
+        ) {
+            Toggle(isOn: Binding(get: { m.remoteEnhanceEnabled }, set: { m.setRemoteEnhanceEnabled($0) })) {
+                toggleLabel("启用远控触屏增强", "支持 RustDesk（自建）、UU远程、CrossDesk、连连控；关闭后 0 后台唤醒")
+            }
+            .toggleStyle(.switch)
+            .tint(Theme.accent)
+            .disabled(s.stopping)
+
+            if m.remoteEnhanceEnabled && s.standaloneSnugRunning {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("检测到独立版远控虚拟屏助手正在运行，为避免虚拟屏冲突，内置引擎已暂停接管。")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    PillButton(title: "退出独立版并由 BetterScreen 接管", icon: "arrow.triangle.2.circlepath", selected: true) {
+                        m.quitStandaloneSnugAndStart()
+                    }
+                }
+            } else if m.remoteEnhanceEnabled && !s.accessibilityTrusted {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("缺少辅助功能权限（macOS 27 系统设置中名为「设备控制和数据访问」），暂时无法铺满窗口与转换单指滚动手势。若开关已是打开状态仍未生效，因更新导致旧签名记录失效，请先点「重置旧记录」再重新勾选。")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        PillButton(title: "打开权限引导", icon: "hand.raised", selected: true) {
+                            m.openSnugWelcome()
+                        }
+                        PillButton(title: "重置旧记录", icon: "arrow.counterclockwise") {
+                            m.resetSnugAccessibilityRecord()
+                        }
+                    }
+                }
+            } else if s.running {
+                HStack(spacing: 6) {
+                    TagLabel(text: s.accessibilityTrusted ? "权限已就绪" : "待授权", color: s.accessibilityTrusted ? Theme.sage : Theme.warning)
+                    if s.hasActiveVirtualScreens {
+                        TagLabel(text: "虚拟屏在线", color: Theme.accent)
+                    }
+                    if let unseen = s.screensUnseenByName {
+                        TagLabel(text: "请重连 \(unseen)", color: Theme.warning)
+                    }
+                    if s.gesturesFailed {
+                        TagLabel(text: "手势监听异常", color: Theme.warning)
+                    }
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    private var remoteScreensCard: some View {
+        let s = m.snugStatus
+        return Card(
+            "专属虚拟屏",
+            subtitle: s.running ? "已加载专属虚拟屏配置" : "开启远控增强后自动加载屏幕配置",
+            icon: "rectangle.on.rectangle",
+            trailing: s.screens.isEmpty ? nil : "\(s.screens.filter(\.enabled).count)/\(s.screens.count) 启用"
+        ) {
+            if s.screens.isEmpty {
+                Text(m.remoteEnhanceEnabled ? "尚未添加手机/平板专属屏，点击下方「屏幕与触控详细设置…」即可从 785+ 机型中添加。" : "开启上方「远控触屏增强」后可在此管理手机/平板专属虚拟屏。")
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(s.screens) { screen in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(screen.name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(Theme.ink)
+                                        .lineLimit(1)
+                                    if screen.watching {
+                                        TagLabel(text: "在看", color: Theme.sage)
+                                    } else if screen.online {
+                                        TagLabel(text: "在线", color: Theme.accent)
+                                    }
+                                    if screen.isMainScreen {
+                                        TagLabel(text: "主屏", color: Theme.sand)
+                                    }
+                                }
+                                Text("\(screen.summary) · \(screen.behaviorTitle) · 适配 \(screen.fitRemoteName)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(Theme.mutedInk)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Toggle("", isOn: Binding(
+                                get: { screen.enabled },
+                                set: { m.setSnugScreenEnabled(screen.id, $0) }
+                            ))
+                            .labelsHidden()
+                            .accessibilityLabel("启用 \(screen.name)")
+                            .toggleStyle(.switch)
+                            .tint(Theme.accent)
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                PillButton(title: "屏幕与触控详细设置…", icon: "slider.horizontal.3", selected: true, enabled: m.remoteEnhanceEnabled && s.running) {
+                    m.openSnugSettings()
+                }
+                PillButton(title: "使用引导", icon: "sparkles", enabled: m.remoteEnhanceEnabled && s.running) {
+                    m.openSnugWelcome()
+                }
+            }
+        }
+    }
+
+    private var remoteTouchCard: some View {
+        let s = m.snugStatus
+        return Card("触控与防打扰", icon: "hand.point.up.left") {
+            Toggle(isOn: Binding(get: { s.gesturesEnabled }, set: { m.setSnugGestures($0) })) {
+                toggleLabel("触屏手势映射", "单指滑动滚动 · 长按右键（仅作用于触摸模式屏幕）")
+            }
+            .toggleStyle(.switch)
+            .tint(Theme.accent)
+            .disabled(!s.running)
+
+            Toggle(isOn: Binding(get: { s.keepDockOff }, set: { m.setSnugKeepDockOff($0) })) {
+                toggleLabel("程序坞不移入远控屏幕", "程序坞保留在本机屏幕（设为主屏的远控屏除外）")
+            }
+            .toggleStyle(.switch)
+            .tint(Theme.accent)
+            .disabled(!s.running)
+
+            Toggle(isOn: Binding(get: { s.screenshotEnabled }, set: { m.setSnugScreenshot($0) })) {
+                toggleLabel("底部相机截图键", "截取当前铺满窗口原画到 Mac 剪贴板（需录屏权限）")
+            }
+            .toggleStyle(.switch)
+            .tint(Theme.accent)
+            .disabled(!s.running)
+
+            if s.connection == .reconnecting {
+                WideButton(title: "立即结束本次远程并撤回虚拟屏", icon: "xmark.circle") {
+                    m.endSnugSessionNow()
+                }
+            }
+        }
+    }
+
+    private var remoteLinkCard: some View {
+        Card("与全黑无头 / 电源联动", subtitle: "远控虚拟屏已纳入 BetterScreen 安全白名单，不会误触发仅外屏", icon: "bolt.shield") {
+            HStack(spacing: 8) {
+                PillButton(
+                    title: m.headlessActive ? "退出无头模式" : (m.headlessRecoverable ? "恢复物理屏幕" : "开启全黑无头"),
+                    icon: m.headlessNeedsExit ? "eye" : "eye.slash",
+                    selected: m.headlessNeedsExit,
+                    enabled: m.canToggleHeadless
+                ) { m.toggleHeadless() }
+                PillButton(
+                    title: m.lidSleepDisabled ? "合盖不休眠：开" : "合盖不休眠：关",
+                    icon: m.lidSleepDisabled ? "bolt.circle.fill" : "powersleep",
+                    selected: m.lidSleepDisabled,
+                    enabled: m.busyAction == nil
+                ) { m.setLidSleepDisabled(!m.lidSleepDisabled) }
+            }
+            Text("RustDesk 手机端提示：连接后在工具栏手形图标切换为「触屏模式」，再在显示器菜单选最后一个序号即可进入专属远控屏。")
+                .font(.system(size: 11))
+                .foregroundColor(Theme.mutedInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: - 画面
@@ -594,6 +807,16 @@ struct MenuView: View {
                 infoRow("架构", m.architectureLabel)
                 infoRow("系统", ProcessInfo.processInfo.operatingSystemVersionString)
                 infoRow("关闭内建屏接口", DisplayManager.privateDisableAvailable ? "可用（SkyLight）" : "不可用")
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 3) {
+                Text("第三方开源版权声明")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Theme.ink)
+                Text("远程显示与触控模块基于开源项目 Snug（MIT License），原作者版权所有：© 2026 AoyamaShou · © 2026 zephyr4123")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(Theme.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

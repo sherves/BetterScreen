@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 — 2026-12-06
+
+- **Built-In Remote Display & Touch Enhancement Engine (`Vendor/Snug/` v2.15.0, MIT)**:
+  - Integrated modular Swift 6 remote display & touch subsystem (`CGVirtualDisplayBridge`, `SnugCore`, `SnugSystem`, `Dock`, `DockSystem`, `SnugRuntime`, plus all 4 adapters: self-hosted **RustDesk**, **UU Remote**, **CrossDesk**, and **AskLink**).
+  - Supports per-device HiDPI virtual screens (853 built-in phone/tablet/computer models + custom aspect/resolution), **Touch** and **Desktop** modes, App Library window placement & automatic restore on disconnect, single-finger scrolling & touch gestures, Dock isolation, and screenshot capture.
+  - Unified `VirtualDisplay.isManaged` / `isSnugVirtual` (`0x534E` / `0x00F0`, `0x00F1`) safety whitelist across `DisplayCore` so remote virtual displays are never mistaken for physical external monitors by Auto External-Only or Headless Mode.
+  - Added **「远控」** menu bar tab (`MenuView.swift`, `Model.swift`) with an opt-in engine toggle (`Store.remoteEnhanceEnabled` — stopping the remote engine stops its timers & watchers for 0 remote background wakeups), standalone remote assistant conflict detection & takeover, and `betterscreen remote dump|check` + `--set-mode`/`--restore-mode` CLI support.
+  - Updated minimum supported macOS version to **macOS 14.0+**.
+  - Added single MIT third-party copyright notice for Snug (`© 2026 AoyamaShou · © 2026 zephyr4123`) in BetterScreen Settings → About, and bundled full MIT license texts (`Snug-LICENSE.txt`, `PermissionFlow-LICENSE.txt`) in `Contents/Resources/Licenses/`.
+  - Added one-click stale Accessibility record reset (`tccutil reset Accessibility <bundleID>`) and upgrade guidance in the Remote tab, Welcome guide, and Settings permission pane so users upgrading ad-hoc builds can clear outdated macOS TCC CDHash entries without getting stuck.
+- **Codex (`gpt-6.2-astra`) Parallel Audit & 17 Hardening Fixes**:
+  - **P0**: Preserved `HeadlessMode.runHost` alive on `"recoveryFailed"` so failing to restore physical monitors never tears down the last usable virtual display.
+  - **P1/P2**: Fixed standalone bundle ID detection & launch/terminate ownership reconciliation, gated settings/welcome entrypoints on `remoteEnhanceEnabled`, prevented premature `stop()` ownership release before `desks.shutdown()`, broke `WindowRouter` ↔ `SettingsWindowController` retain cycle, removed GUI self-launch fallback in `resolveModeHelperURL()`, pinned embedded migration version (`2.15.0`) for `dropRemoteOnlyMain`, tightened `HeadlessMode` locking/token checks & physical display re-resolution, added `DockFenceTap` / `DisplayWatcher` cleanup, unified `SIGTERM` / `SIGINT` / AppKit termination handling with `SoftwareLight` & `Log` flush, and added accessibility labels.
+
 ## 0.10.0 — 2026-11-28
 
 - **Boot/Launch GitHub Auto-Update Check & One-Click Safe Self-Update**:

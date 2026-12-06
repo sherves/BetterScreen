@@ -321,6 +321,29 @@ final class DisplaySafetyTests {
             savedBuiltinID: 1, uuidLookup: { _ in nil })
         expectEqual(ids, [1])
     }
+    func testSnugVirtualDisplaysAreExcludedFromPhysicalExternalTargets() {
+        expectEqual(VirtualDisplay.snugVendorID, 0x534E)
+        expectEqual(VirtualDisplay.snugPortraitProductID, 0x00F0)
+        expectEqual(VirtualDisplay.snugLandscapeProductID, 0x00F1)
+        let snugPortrait = DisplayRecord(identity: "SNUG-PORTRAIT-UUID", id: 9, builtin: false,
+            active: true, online: true, asleep: false, main: true, mirror: 0, x: 0, y: 0,
+            width: 402, height: 874, pixelWidth: 804, pixelHeight: 1748, hz: 60,
+            synthetic: false, vendor: VirtualDisplay.snugVendorID, model: VirtualDisplay.snugPortraitProductID,
+            serial: 1, hasUUID: true)
+        let snugLandscape = DisplayRecord(identity: "SNUG-LANDSCAPE-UUID", id: 10, builtin: false,
+            active: true, online: true, asleep: false, main: false, mirror: 0, x: 402, y: 0,
+            width: 1194, height: 834, pixelWidth: 2388, pixelHeight: 1668, hz: 60,
+            synthetic: false, vendor: VirtualDisplay.snugVendorID, model: VirtualDisplay.snugLandscapeProductID,
+            serial: 2, hasUUID: true)
+        expectTrue(VirtualDisplay.isSnugVirtual(vendor: snugPortrait.vendor, model: snugPortrait.model))
+        expectTrue(VirtualDisplay.isSnugVirtual(vendor: snugLandscape.vendor, model: snugLandscape.model))
+        expectTrue(snugPortrait.isVirtual)
+        expectTrue(snugLandscape.isVirtual)
+        expectThrows(try DisplaySafety.targets([panel(), snugPortrait]))
+        expectThrows(try DisplaySafety.targets([panel(), snugLandscape]))
+        expectFalse(AutomaticDisplayPolicy.allows([panel(), snugPortrait]))
+        expectFalse(AutomaticDisplayPolicy.allows([panel(), snugLandscape]))
+    }
     func testHeadlessTicketExpiresOnRebootAndSupportsBuiltinRecovery() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("BetterScreenHeadlessChecks-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -930,6 +953,15 @@ final class DisplaySafetyTests {
         expectFalse(HeadlessMode.isActive)
         expectTrue(HeadlessMode.hasRecoverableTicket)
         expectEqual(HeadlessMode.recoveryBuiltinRecord?.identity, beforePanel.identity)
+        expectTrue(HeadlessMode.shouldKeepHostAlive(state: "starting"))
+        expectTrue(HeadlessMode.shouldKeepHostAlive(state: "active"))
+        expectTrue(HeadlessMode.shouldKeepHostAlive(state: "recoveryFailed"))
+        expectFalse(HeadlessMode.shouldKeepHostAlive(state: "exiting"))
+        expectFalse(HeadlessMode.shouldKeepHostAlive(state: "stopped"))
+        expectFalse(HeadlessMode.shouldKeepHostAlive(state: "failed"))
+        expectTrue(HeadlessMode.shouldAttemptHostRecoveryOnSignal(state: "active"))
+        expectTrue(HeadlessMode.shouldAttemptHostRecoveryOnSignal(state: "recoveryFailed"))
+        expectFalse(HeadlessMode.shouldAttemptHostRecoveryOnSignal(state: "exiting"))
 
         // 2. Stale "starting" / "exiting" detection (dead host > 15s, or any state > 30s)
         let freshStarting = HeadlessTicket(
@@ -1558,6 +1590,7 @@ struct RunSafetyChecks {
         checks.testPowerManagerParsesSleepDisabledAndPowerSource()
         checks.testVirtualDisplaySpecPreservesNativeResolutionAndParsesCustom()
         checks.testManagedVirtualDisplayNeverTriggersExternalOnlyAutomation()
+        checks.testSnugVirtualDisplaysAreExcludedFromPhysicalExternalTargets()
         try checks.testHeadlessTicketExpiresOnRebootAndSupportsBuiltinRecovery()
         checks.testHotKeyValidationFormattingAndStorePersistence()
         try checks.testPrivilegedHelperHexValidationAndDaemonPlist()

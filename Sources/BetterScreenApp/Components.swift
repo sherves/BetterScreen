@@ -218,14 +218,14 @@ struct ValueSlider: View {
                 Text(valueText).font(.system(size: 20, weight: .semibold, design: .rounded)).foregroundColor(Theme.ink).monospacedDigit()
             }
             HStack(spacing: 8) {
-                RoundIconButton(systemName: "minus", size: 24) { onChange(max(range.lowerBound, value - stepButton)) }
+                RoundIconButton(systemName: "minus", size: 24, help: "减少\(title)") { onChange(max(range.lowerBound, value - stepButton)) }
                 if let leftLabel { Text(leftLabel).font(.system(size: 11)).foregroundColor(Theme.mutedInk) }
                 Slider(value: Binding(get: { Double(value) }, set: { onChange(Int($0.rounded())) }),
                        in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
                     .tint(Theme.accent)
                     .controlSize(.small)
                 if let rightLabel { Text(rightLabel).font(.system(size: 11)).foregroundColor(Theme.mutedInk) }
-                RoundIconButton(systemName: "plus", size: 24) { onChange(min(range.upperBound, value + stepButton)) }
+                RoundIconButton(systemName: "plus", size: 24, help: "增加\(title)") { onChange(min(range.upperBound, value + stepButton)) }
             }
         }
     }

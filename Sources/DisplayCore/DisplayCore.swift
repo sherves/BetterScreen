@@ -67,8 +67,12 @@ public enum DisplayManager {
 
     public static func info(_ id: CGDirectDisplayID) -> DisplayInfo {
         let m = CGDisplayCopyDisplayMode(id)
-        let isVirtual = VirtualDisplay.isManaged(vendor: CGDisplayVendorNumber(id), model: CGDisplayModelNumber(id))
-        return DisplayInfo(id: id, name: isVirtual ? VirtualDisplay.displayName : name(of: id),
+        let vendor = CGDisplayVendorNumber(id)
+        let model = CGDisplayModelNumber(id)
+        let isVirtual = VirtualDisplay.isManaged(vendor: vendor, model: model)
+        let isSnug = VirtualDisplay.isSnugVirtual(vendor: vendor, model: model)
+        let displayName = isSnug ? name(of: id) : (isVirtual ? VirtualDisplay.displayName : name(of: id))
+        return DisplayInfo(id: id, name: displayName,
             isBuiltin: CGDisplayIsBuiltin(id) != 0, isVirtual: isVirtual, isMain: CGDisplayIsMain(id) != 0,
             isInMirrorSet: CGDisplayIsInMirrorSet(id) != 0, mirrorsDisplay: CGDisplayMirrorsDisplay(id),
             width: m?.width ?? CGDisplayPixelsWide(id), height: m?.height ?? CGDisplayPixelsHigh(id),

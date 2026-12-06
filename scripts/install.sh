@@ -2,7 +2,7 @@
 # BetterScreen 零门槛单行终端安装/卸载脚本（零 Gatekeeper 拦截 · 零 Xcode/CLT/Python/Homebrew 依赖）
 # 安装/更新：curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash
 # 卸载：    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --uninstall
-# 指定版本：curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.10.0 bash
+# 指定版本：curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.11.0 bash
 set -euo pipefail
 umask 022
 
@@ -57,14 +57,14 @@ Usage / 用法:
     curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash
 
   Install specific version (安装指定版本):
-    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.10.0 bash
-    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --version 0.10.0
+    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | BETTERSCREEN_VERSION=0.11.0 bash
+    curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --version 0.11.0
 
   Uninstall (完整卸载):
     curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash -s -- --uninstall
 
 Options / 选项:
-  --version <ver>   Pin release version (e.g. 0.10.0 or v0.10.0)
+  --version <ver>   Pin release version (e.g. 0.11.0 or v0.11.0)
   --uninstall       Stop app, remove LaunchAgent, root helper, BetterScreen.app and CLI link
   -h, --help        Show this help message
 EOF
@@ -162,8 +162,8 @@ check_platform() {
     case "$major" in
         ''|*[!0-9]*) die "无法识别 macOS 版本：$os_ver / Could not detect macOS version" ;;
     esac
-    if [ "$major" -lt 13 ]; then
-        die "需要 macOS 13.0 或更高版本（当前：$os_ver）/ macOS 13.0+ is required (current: $os_ver)."
+    if [ "$major" -lt 14 ]; then
+        die "需要 macOS 14.0 或更高版本（当前：$os_ver）/ macOS 14.0+ is required (current: $os_ver)."
     fi
 }
 
@@ -222,7 +222,7 @@ stop_running_apps() {
     /usr/bin/pkill -x BetterScreen 2>/dev/null || true
     /usr/bin/pkill -x DisplayFocus 2>/dev/null || true
     local i
-    for i in 1 2 3 4 5; do
+    for i in $(/usr/bin/seq 1 30); do
         if ! /usr/bin/pgrep -x BetterScreen >/dev/null 2>&1 && ! /usr/bin/pgrep -x DisplayFocus >/dev/null 2>&1; then
             break
         fi

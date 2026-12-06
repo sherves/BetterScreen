@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import CoreGraphics
 import DisplayCore
+import SnugRuntime
 
 @MainActor
 final class Model: ObservableObject {
@@ -44,6 +45,8 @@ final class Model: ObservableObject {
     @Published var isCheckingUpdate = false
     @Published var isInstallingUpdate = false
     @Published var updateInstallStage = ""
+    @Published var remoteEnhanceEnabled: Bool = Store.remoteEnhanceEnabled
+    @Published var snugStatus: SnugStatusSnapshot = SnugStatusSnapshot()
     private var recoveryTimer: Timer?
     private var tokens: [NSObjectProtocol] = []
     private var isPopoverVisible = false
@@ -138,6 +141,18 @@ final class Model: ObservableObject {
         GlobalHotKeyManager.shared.register(Store.headlessHotKey)
         AutoController.shared.start()
         SoftwareLight.reapplyAll()
+        remoteEnhanceEnabled = Store.remoteEnhanceEnabled
+        SnugHost.shared.isEnhanceEnabled = { Store.remoteEnhanceEnabled }
+        SnugHost.shared.onStatusChange = { [weak self] snapshot in
+            guard let self else { return }
+            if self.snugStatus != snapshot {
+                self.snugStatus = snapshot
+            }
+        }
+        if Store.remoteEnhanceEnabled {
+            SnugHost.shared.startIfAllowed()
+        }
+        snugStatus = SnugHost.shared.status
     }
     func setPopoverVisible(_ visible: Bool) {
         let wasVisible = isPopoverVisible
@@ -145,6 +160,7 @@ final class Model: ObservableObject {
         if visible && !wasVisible {
             syncTrialTimerIfNeeded()
             refresh()
+            SnugHost.shared.refreshPermissions()
         }
     }
     private func syncTrialTimerIfNeeded() {
@@ -317,7 +333,14 @@ final class Model: ObservableObject {
     }
     var headerSubtitle: String {
         guard let d = selectedDisplay else { return "未检测到显示器" }
-        var parts = [d.isVirtual ? "虚拟显示器（无头模式）" : (d.isBuiltin ? "内建显示器" : "外接显示器")]
+        let kindLabel: String
+        if d.isVirtual {
+            let isSnug = VirtualDisplay.isSnugVirtual(vendor: CGDisplayVendorNumber(d.id), model: CGDisplayModelNumber(d.id))
+            kindLabel = isSnug ? "虚拟显示器（远控增强）" : "虚拟显示器（无头模式）"
+        } else {
+            kindLabel = d.isBuiltin ? "内建显示器" : "外接显示器"
+        }
+        var parts = [kindLabel]
         if let c = current {
             parts.append("\(c.width)×\(c.height)")
             parts.append(ModeInfo.hzText(c.refreshRate))
@@ -802,24 +825,89 @@ final class Model: ObservableObject {
             self.refresh()
         }
     }
+    // MARK: 远控触屏增强（Snug 引擎）
+    func setRemoteEnhanceEnabled(_ on: Bool) {
+        Store.remoteEnhanceEnabled = on
+        remoteEnhanceEnabled = on
+        if on {
+            SnugHost.shared.startIfAllowed()
+            snugStatus = SnugHost.shared.status
+            message = snugStatus.standaloneSnugRunning
+                ? "检测到独立版远控助手正在运行，可点击下方按钮接管"
+                : "已开启远控触屏增强"
+        } else {
+            message = "正在还原远控窗口并关闭远控增强…"
+            SnugHost.shared.stop { [weak self] in
+                guard let self else { return }
+                self.snugStatus = SnugHost.shared.status
+                self.message = "已关闭远控触屏增强（后台已停止轮询）"
+            }
+        }
+    }
+    func quitStandaloneSnugAndStart() {
+        message = "正在关闭独立版远控助手并启动内置引擎…"
+        SnugHost.shared.quitStandaloneSnugAndStart()
+    }
+    func setSnugScreenEnabled(_ id: String, _ on: Bool) {
+        SnugHost.shared.setScreenEnabled(id, on)
+    }
+    func setSnugGestures(_ on: Bool) {
+        SnugHost.shared.setGestures(on)
+    }
+    func setSnugScreenshot(_ on: Bool) {
+        SnugHost.shared.setScreenshot(on)
+    }
+    func setSnugKeepDockOff(_ on: Bool) {
+        SnugHost.shared.setKeepDockOff(on)
+    }
+    func openSnugSettings() {
+        SnugHost.shared.openSettings()
+    }
+    func openSnugWelcome() {
+        SnugHost.shared.openWelcome()
+    }
+    func resetSnugAccessibilityRecord() {
+        message = "正在清除旧的辅助功能授权记录…"
+        SnugHost.shared.resetAccessibilityRecord(openSettings: false) { [weak self] ok, detail in
+            guard let self else { return }
+            if ok {
+                self.message = "已清除旧授权记录，请在引导面板点「授权…」重新拖入并勾选 BetterScreen"
+            } else {
+                let reason = detail.isEmpty ? "请手动移除旧项" : detail
+                self.message = "未能自动重置（\(reason)）：请在系统设置列表选中 BetterScreen 点「−」移除后重新授权"
+            }
+            self.openSnugWelcome()
+        }
+    }
+    func endSnugSessionNow() {
+        SnugHost.shared.endRemoteSessionNow()
+    }
+
     func restartApp() {
         guard !isRestarting else { return }
         isRestarting = true
         message = "正在重新启动 BetterScreen…"
         let bundlePath = Bundle.main.bundlePath.hasSuffix(".app") ? Bundle.main.bundlePath : LoginAgent.appPath
-        Task { @MainActor in
-            await Task.detached(priority: .userInitiated) {
-                if !LoginAgent.isManagedByLaunchd {
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    proc.arguments = ["-c", "sleep 0.6; /usr/bin/open -n \"$1\"", "_", bundlePath]
-                    proc.standardInput = FileHandle.nullDevice
-                    proc.standardOutput = FileHandle.nullDevice
-                    proc.standardError = FileHandle.nullDevice
-                    try? proc.run()
-                }
-            }.value
-            NSApp.terminate(nil)
+        let launchAfterTerminate: @MainActor @Sendable () -> Void = {
+            Task { @MainActor in
+                await Task.detached(priority: .userInitiated) {
+                    if !LoginAgent.isManagedByLaunchd {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                        proc.arguments = ["-c", "sleep 0.6; /usr/bin/open -n \"$1\"", "_", bundlePath]
+                        proc.standardInput = FileHandle.nullDevice
+                        proc.standardOutput = FileHandle.nullDevice
+                        proc.standardError = FileHandle.nullDevice
+                        try? proc.run()
+                    }
+                }.value
+                NSApp.terminate(nil)
+            }
+        }
+        if SnugHost.shared.isRunning {
+            SnugHost.shared.prepareForAppTermination(timeout: 6, done: launchAfterTerminate)
+        } else {
+            launchAfterTerminate()
         }
     }
     private func act(tag: String, pending: String, ok: String, _ f: @escaping @Sendable () throws -> Void) {

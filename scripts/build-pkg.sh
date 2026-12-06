@@ -155,7 +155,7 @@ fi
 
 /usr/bin/pkill -x BetterScreen 2>/dev/null || true
 /usr/bin/pkill -x DisplayFocus 2>/dev/null || true
-for _ in 1 2 3 4 5; do
+for _ in $(/usr/bin/seq 1 30); do
     if ! /usr/bin/pgrep -x BetterScreen >/dev/null 2>&1 && ! /usr/bin/pgrep -x DisplayFocus >/dev/null 2>&1; then
         break
     fi
@@ -298,7 +298,7 @@ cat > "$RESOURCES_DIR/welcome.html" <<EOF
     </ul>
   </div>
 
-  <p class="note"><strong>System Requirements / 系统要求：</strong>macOS 13.0 或更高版本（${ARCH}）。仅需输入一次管理员密码即可全部就绪。</p>
+  <p class="note"><strong>System Requirements / 系统要求：</strong>macOS 14.0 或更高版本（${ARCH}）。仅需输入一次管理员密码即可全部就绪。</p>
 </body>
 </html>
 EOF
@@ -404,7 +404,7 @@ cat > "$WORK/distribution.xml" <<EOF
     <options customize="never" require-scripts="false" rootVolumeOnly="true" hostArchitectures="${ARCH}"/>
     <volume-check>
         <allowed-os-versions>
-            <os-version min="13.0"/>
+            <os-version min="14.0"/>
         </allowed-os-versions>
     </volume-check>
     <welcome file="welcome.html" mime-type="text/html"/>
@@ -456,7 +456,7 @@ EXPANDED="$WORK/expanded"
 
 test -f "$EXPANDED/Distribution"
 grep -q "hostArchitectures=\"${ARCH}\"" "$EXPANDED/Distribution"
-grep -q 'min="13.0"' "$EXPANDED/Distribution"
+grep -q 'min="14.0"' "$EXPANDED/Distribution"
 test -f "$EXPANDED/Resources/welcome.html"
 test -f "$EXPANDED/Resources/conclusion.html"
 test -x "$EXPANDED/BetterScreen-component.pkg/Scripts/postinstall"

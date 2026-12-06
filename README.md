@@ -12,12 +12,12 @@
 <p align="center"><strong>English</strong> &nbsp;|&nbsp; <a href="README_zh-CN.md"><strong>🇨🇳 简体中文文档（中文介绍 &amp; 一键安装）</strong></a></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64%20Native-38BDF8" alt="Apple Silicon arm64">
   <img src="https://img.shields.io/badge/Intel-x86__64-6366F1" alt="Intel x86_64">
-  <img src="https://img.shields.io/badge/Pure%20Swift-Zero%20Deps-F05138?logo=swift&logoColor=white" alt="Pure Swift Zero Deps">
+  <img src="https://img.shields.io/badge/Swift-macOS%20Native-F05138?logo=swift&logoColor=white" alt="Swift macOS Native">
   <img src="https://img.shields.io/badge/Idle%20CPU-0.0%25%20%7C%200%20Wakeups-4A7C59" alt="0.0% Idle CPU">
-  <a href="https://github.com/sherves/BetterScreen/releases/tag/v0.10.0"><img src="https://img.shields.io/badge/Release-v0.10.0-C96442" alt="Latest Release v0.10.0"></a>
+  <a href="https://github.com/sherves/BetterScreen/releases/tag/v0.11.0"><img src="https://img.shields.io/badge/Release-v0.11.0-C96442" alt="Latest Release v0.11.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E" alt="MIT License"></a>
 </p>
 
@@ -50,7 +50,7 @@
 
 ### Option 1 — Recommended One-Line Installer *(Zero Gatekeeper Warnings · Zero Xcode / Homebrew / Python)*
 
-Runs on any stock macOS 13+ Mac using **only built-in Apple binaries**. Enforces a strict 4-host HTTPS allowlist + root-staged SHA-256 & dual `codesign` verification, prompts for your password **once**, installs `/Applications/BetterScreen.app`, starts the passwordless root helper (`com.betterscreen.helper`), links `/usr/local/bin/betterscreen`, and launches **BetterScreen** immediately:
+Runs on any stock macOS 14+ Mac using **only built-in Apple binaries**. Enforces a strict 4-host HTTPS allowlist + root-staged SHA-256 & dual `codesign` verification, prompts for your password **once**, installs `/Applications/BetterScreen.app`, starts the passwordless root helper (`com.betterscreen.helper`), links `/usr/local/bin/betterscreen`, and launches **BetterScreen** immediately:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/install.sh | bash
@@ -64,14 +64,14 @@ curl -fsSL https://raw.githubusercontent.com/sherves/BetterScreen/main/scripts/i
 
 ### Option 2 — Native macOS `.pkg` GUI Installer *(1 Wizard · 1 Password)*
 
-- **Download Apple Silicon (`arm64`, v0.10.0)**: [**`BetterScreen-0.10.0-macOS-arm64.pkg`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.10.0-macOS-arm64.pkg) · [Repo Mirror](Downloads/0.10.0/BetterScreen-0.10.0-macOS-arm64.pkg) · [SHA256](Downloads/0.10.0/SHA256SUMS.txt)
+- **Download Apple Silicon (`arm64`, v0.11.0)**: [**`BetterScreen-0.11.0-macOS-arm64.pkg`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.11.0-macOS-arm64.pkg) · [Repo Mirror](Downloads/0.11.0/BetterScreen-0.11.0-macOS-arm64.pkg) · [SHA256](Downloads/0.11.0/SHA256SUMS.txt)
 - One wizard + one admin password installs `/Applications/BetterScreen.app`, configures the passwordless `com.betterscreen.helper` root daemon, links `/usr/local/bin/betterscreen`, and launches automatically.
 - *Honest Gatekeeper note*: Because BetterScreen is free open-source software without a paid Apple Developer ID notarization, macOS may ask once on `.pkg` open — **Right-Click → Open** (or **System Settings → Privacy & Security → Open Anyway**). Want zero prompts? Use **Option 1** above.
 
 ### Option 3 — Portable `.zip` Archive
 
-- **Apple Silicon (`arm64`, M-series Macs — v0.10.0)**: [**`BetterScreen-0.10.0-macOS-arm64.zip`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.10.0-macOS-arm64.zip) · [Repo Mirror](Downloads/0.10.0/BetterScreen-0.10.0-macOS-arm64.zip) · [SHA256](Downloads/0.10.0/SHA256SUMS.txt)
-- **Intel (`x86_64`, legacy v0.5.0 pre-rebrand)**: [`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) · [SHA256](Downloads/0.5.0/SHA256SUMS.txt) *(or [build v0.10.0 natively on Intel](#-build-from-source) in seconds)*
+- **Apple Silicon (`arm64`, M-series Macs — v0.11.0)**: [**`BetterScreen-0.11.0-macOS-arm64.zip`**](https://github.com/sherves/BetterScreen/releases/latest/download/BetterScreen-0.11.0-macOS-arm64.zip) · [Repo Mirror](Downloads/0.11.0/BetterScreen-0.11.0-macOS-arm64.zip) · [SHA256](Downloads/0.11.0/SHA256SUMS.txt)
+- **Intel (`x86_64`, legacy v0.5.0 pre-rebrand)**: [`Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip`](Downloads/0.5.0/DisplayFocus-0.5.0-macOS-x86_64.zip) · [SHA256](Downloads/0.5.0/SHA256SUMS.txt) *(or [build v0.11.0 natively on Intel](#-build-from-source) in seconds)*
 
 Unzip and drag the **complete** `BetterScreen.app` (keeping `Contents/MacOS/BetterScreenRecovery` intact) into `/Applications`, open it, and optionally click **「开启免密管理员服务」** in the menu bar (or run `betterscreen helper install`) once to enable permanent reboot-surviving no-sleep & passwordless toggles.
 
@@ -185,17 +185,16 @@ To completely disable the login agent and restore the built-in display:
 
 ## 🛠️ Build from Source
 
-Requirements: **macOS 13+**, Swift Command Line Tools or Xcode, and an awake graphical session for fixture checks. **Zero external Swift packages.** Builds target your host architecture (`arm64` or `x86_64`).
+Requirements: **macOS 14+**, Xcode or Swift 6 toolchain, and an awake graphical session for fixture checks. Builds target your host architecture (`arm64` or `x86_64`).
 
 ```bash
 git clone https://github.com/sherves/BetterScreen.git
 cd BetterScreen
 bash scripts/check.sh       # 45 automated safety, IPC, updater & security checks + 2 live watchdogs + SOURCE-SHA256 verification
-bash scripts/build.sh       # Produces build/BetterScreen.app and .build/release/betterscreen
+swift test                  # 733 Swift Testing unit & remote-adapter contract tests
+bash scripts/build.sh       # Produces build/BetterScreen.app and release betterscreen CLI
 bash scripts/build-pkg.sh   # Optional: produces build/BetterScreen-<version>-macOS-<arch>.pkg
 ```
-
-If SwiftPM is unavailable, run `bash scripts/build-swiftc.sh`.
 
 ---
 
@@ -214,6 +213,7 @@ Deep-dive docs: [DESIGN.md](DESIGN.md) · [TESTING.md](TESTING.md) · [CHANGELOG
 
 ## ✅ Validation & Known Boundaries
 
+- **v0.11.0 (`arm64`)**: Integrated modular **Remote Display & Touch Enhancement** engine (`Vendor/Snug/` v2.15.0, MIT) supporting self-hosted RustDesk, UU Remote, CrossDesk, and AskLink (per-device HiDPI virtual displays, App Library, single-finger scroll & touch gestures, Dock isolation), unified `VirtualDisplay` safety whitelist, **「远控」** menu bar tab, and 17 Codex (`gpt-6.2-astra`) audit hardening fixes. Passed **45 automated `DisplayCore` checks + 733 Swift Testing tests + `SOURCE-SHA256.json` check** + `pkgutil --expand-full` verification.
 - **v0.10.0 (`arm64`)**: Boot/launch GitHub auto-update check + 1-click SHA-256/`codesign` verified self-update (`UpdateManager`, `betterscreen update`), zero-Gatekeeper `scripts/install.sh`, and native `.pkg` wizard (`scripts/build-pkg.sh`). Passed **45 automated checks + 2 live watchdog fixtures + `SOURCE-SHA256.json` integrity check** + zero-warning SwiftPM/`swiftc` builds + `pkgutil --expand-full` `.pkg` verification + full adversarial security audit.
 - **v0.9.1 (`arm64`)**: Claude-inspired warm editorial Light/Dark UI & icon redesign with zero helper re-auth on upgrade (helper protocol remains `0.9.0`).
 - **v0.9.0 (`arm64`)**: Full rebrand to **BetterScreen** with automatic legacy `DisplayFocus` LaunchAgent/LaunchDaemon/`power.json`/recovery-ticket migration.
@@ -225,4 +225,4 @@ Deep-dive docs: [DESIGN.md](DESIGN.md) · [TESTING.md](TESTING.md) · [CHANGELOG
 
 ## 📄 License
 
-[MIT](LICENSE). Developed with AI assistance and owner-operated testing. BetterScreen is an independent open-source project, not affiliated with Apple, BetterDisplay, Lunar, RustDesk, or any commercial display utility.
+[MIT](LICENSE). Developed with AI assistance and owner-operated testing. Includes vendored MIT-licensed remote display & touch components from [Snug](https://github.com/zephyr4123/snug) (`© 2026 AoyamaShou, © 2026 zephyr4123`) and `PermissionFlow` (`© 2026 小弟调调`). BetterScreen is an independent open-source project, not affiliated with Apple, BetterDisplay, Lunar, RustDesk, or any commercial display utility.

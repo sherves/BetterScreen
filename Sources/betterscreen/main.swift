@@ -1,6 +1,12 @@
 import Foundation
 import CoreGraphics
 import DisplayCore
+import SnugCore
+import SnugSystem
+import RemoteUUSystem
+import RemoteCrossDeskSystem
+import RemoteAskLinkSystem
+import RemoteRustDeskSystem
 
 func usage() {
     print("""
@@ -41,6 +47,10 @@ func usage() {
       login on|off|status        登录时启动（LaunchAgent）
       update [check|install] [--gui]
                                  检查 GitHub 最新版本，或下载校验并原地替换重启应用
+      remote dump <uu|crossdesk|asklink|rustdesk>
+                                 打印远控适配器读到的原始信号
+      remote check <uu|crossdesk|asklink|rustdesk> [小时]
+                                 执行远控兼容性自检
       light <displayID> [0-100] [--hold]       软件调光（gamma，在硬件亮度基础上再压暗）
       temp <displayID> [cool|standard|warm|0-100] [--hold]  色温（0 冷，50 标准，100 暖）
       scene <displayID> <day|read|movie|night|日间|阅读|观影|夜间> [--hold]
@@ -93,6 +103,21 @@ func requireOnlineDisplay(_ id: CGDirectDisplayID) {
 }
 
 let a = Array(CommandLine.arguments.dropFirst())
+if a.first == "--set-mode" || a.first == "--restore-mode" {
+    do {
+        let mode = try LaunchMode.parse(a)
+        if case .setMode(let display, let target) = mode {
+            Log.setSink(FileLogSink(url: SnugPaths.standard.logFile, processTag: "帮手"))
+            let outcome = DisplayMode.apply(target, to: display)
+            Log.info("切屏幕 #\(display) 到 \(target)：\(outcome)")
+            Log.flush()
+            exit(outcome == .switched ? 0 : 1)
+        }
+    } catch {
+        fputs("参数错误: \(error)\n", stderr)
+        exit(2)
+    }
+}
 if a.isEmpty || a.contains("-h") || a.contains("--help") || a.first == "help" {
     usage()
     exit(0)
@@ -526,5 +551,25 @@ case "light-reset":
         _ = SoftwareLight.reset(id)
         print("已恢复软件调整 ✅")
     }
+case "remote":
+    let sub = a.count > 1 ? a[1].lowercased() : ""
+    let name = a.count > 2 ? a[2].lowercased() : ""
+    let hours = a.count > 3 ? (Int(a[3]) ?? 24) : 24
+    let code: Int32 = MainActor.assumeIsolated {
+        switch (sub, name) {
+        case ("dump", "uu"): return UUDump.run()
+        case ("dump", "crossdesk"): return CrossDeskDump.run()
+        case ("dump", "asklink"): return AskLinkDump.run()
+        case ("dump", "rustdesk"): return RustDeskDump.run()
+        case ("check", "uu"): return UUCheckRun.run(hours: hours)
+        case ("check", "crossdesk"): return CrossDeskCheckRun.run(hours: hours)
+        case ("check", "asklink"): return AskLinkCheckRun.run(hours: hours)
+        case ("check", "rustdesk"): return RustDeskCheckRun.run(hours: hours)
+        default:
+            fputs("用法: betterscreen remote <dump|check> <uu|crossdesk|asklink|rustdesk> [小时]\n", stderr)
+            return 2
+        }
+    }
+    exit(code)
 default: usage()
 }

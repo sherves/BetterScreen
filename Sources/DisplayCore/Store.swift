@@ -38,6 +38,11 @@ public enum Store {
         set { defaults.set(newValue, forKey: "BetterScreen.autoCheckUpdates") }
     }
 
+    public static var remoteEnhanceEnabled: Bool {
+        get { (defaults.object(forKey: "BetterScreen.remoteEnhanceEnabled.v1") as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: "BetterScreen.remoteEnhanceEnabled.v1") }
+    }
+
     public static var lastUpdateCheckAt: TimeInterval? {
         get {
             guard let num = defaults.object(forKey: "BetterScreen.lastUpdateCheckAt") as? NSNumber else { return nil }
